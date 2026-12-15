@@ -9,18 +9,33 @@ const QUICK_PROMPTS = [
   "Give me WAEC study tips",
 ];
 
+function cleanFormatting(text) {
+  return String(text || "")
+    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, "$1/$2")
+    .replace(/\\sqrt\{([^}]+)\}/g, "√($1)")
+    .replace(/\$/g, "")
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/^\s*\*\s+/gm, "• ")
+    .replace(/\*/g, "")
+    .replace(/^#{1,6}\s+/gm, "")
+    .trim();
+}
+
 function getFallbackReply(text) {
   const q = text.toLowerCase();
+  if (q.includes("name") || q.includes("who are you")) {
+    return "I'm the Efficient Tutors Study Assistant! I'm here to help you with Math, English, Science, WAEC/JAMB prep, and navigating your portal.";
+  }
   if (q.includes("enroll") || q.includes("course")) {
-    return "To enroll, log in to your Dashboard → open Courses & Study Materials → select any course and click 'Enroll Now & Unlock Lessons'.";
+    return "To enroll, log in to your Dashboard, open Courses & Study Materials, select any course, and click Enroll Now & Unlock Lessons.";
   }
   if (q.includes("live") || q.includes("class") || q.includes("video")) {
-    return "Go to Dashboard → Live Online Classes. When your tutor schedules a session, click 'Join Live Classroom' to enter directly in your browser—no external links needed.";
+    return "Go to Dashboard > Live Online Classes. When your tutor schedules a session, click Join Live Classroom to enter directly in your browser.";
   }
   if (q.includes("chat") || q.includes("tutor") || q.includes("message")) {
-    return "Open Dashboard → In-App Tutor Chat, pick your course channel on the left, and send your question directly to your tutor.";
+    return "Open Dashboard > In-App Tutor Chat, pick your course channel on the left, and send your question directly to your tutor.";
   }
-  return "I'm currently in offline mode. Once deployed to Vercel with your API key, I can answer any Math, English, Science, or WAEC/JAMB question live!";
+  return "I hit a brief connection hiccup—please send your question again in a few seconds!";
 }
 
 export default function StudyAssistant() {
@@ -44,6 +59,7 @@ export default function StudyAssistant() {
     const clean = (textToSend ?? input).trim();
     if (!clean || thinking) return;
 
+    const currentHistory = [...messages];
     setMessages((prev) => [...prev, { role: "user", text: clean }]);
     setInput("");
     setThinking(true);
@@ -55,6 +71,7 @@ export default function StudyAssistant() {
         body: JSON.stringify({
           message: clean,
           userName: profile?.full_name || "Guest",
+          history: currentHistory,
         }),
       });
 
@@ -64,7 +81,10 @@ export default function StudyAssistant() {
         throw new Error(data.error || "Assistant unavailable");
       }
 
-      setMessages((prev) => [...prev, { role: "assistant", text: data.reply }]);
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", text: cleanFormatting(data.reply) },
+      ]);
     } catch {
       setMessages((prev) => [
         ...prev,
