@@ -1,3 +1,19 @@
+function cleanPlainText(text) {
+  return String(text || "")
+    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, "$1/$2")
+    .replace(/\\sqrt\{([^}]+)\}/g, "√($1)")
+    .replace(/\\times/g, "×")
+    .replace(/\\div/g, "÷")
+    .replace(/\$/g, "")
+    .replace(/\*\*(.*?)\*\*/g, "$1")
+    .replace(/^\s*\*\s+/gm, "• ")
+    .replace(/\*/g, "")
+    .replace(/^#{1,6}\s+/gm, "")
+    .replace(/`/g, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 async function callGemini(apiKey, payload) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${apiKey}`;
   const res = await fetch(url, {
@@ -20,23 +36,19 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { message, userName, history } = req.body || {};
+    const { message, history } = req.body || {};
 
     if (!message || typeof message !== "string") {
       return res.status(400).json({ error: "A message is required." });
     }
 
-    const systemInstruction = `You are the Efficient Tutors Study Assistant, a friendly online tutor for students in Nigeria (ages 8–29).
-Rules you MUST follow:
-1. Your name is Efficient Tutors Study Assistant.
-2. Output PLAIN TEXT ONLY. Never use asterisks (* or **), hashtags (#), backticks (\`), or dollar signs ($).
-3. Never use LaTeX commands like \\frac or \\sqrt. Write math using clean normal symbols (e.g. y = 5/2 or 2.5, x², √, ×, ÷).
-4. Do NOT start every reply with "Hello Guest!" and do NOT repeat portal navigation links unless the user specifically asks how to use the website/portal.
-5. Keep explanations clear, step-by-step, and under 120 words. Current user: ${
-      userName && userName !== "Guest" ? userName : "a student"
-    }.`;
+    const systemInstruction = `You are the Efficient Tutors Study Assistant.
+Follow these rules strictly:
+1. Keep every reply short and direct (under 45 words).
+2. For math or science problems, give the final answer on line 1, followed by 2 or 3 brief lines showing the steps.
+3. Do NOT greet the user by name, do NOT add cheerleading ("You've got this!"), and do NOT promote Dashboard, Courses, Live Classes, or Chat unless the user specifically asks how to use the website.
+4. Use plain text only: no asterisks (*), no dollar signs ($), no hashtags (#), and no LaTeX. Use normal symbols like /, ×, ÷, ², √.`;
 
-    // Build valid alternating user/model history starting from the first user message
     const recentHistory = Array.isArray(history) ? history.slice(-6) : [];
     const firstUserIdx = recentHistory.findIndex((m) => m.role === "user");
     const validTurns =
@@ -51,6 +63,10 @@ Rules you MUST follow:
       systemInstruction: {
         parts: [{ text: systemInstruction }],
       },
+      generationConfig: {
+        maxOutputTokens: 180,
+        temperature: 0.3,
+      },
       contents: [
         ...validTurns,
         {
@@ -62,7 +78,6 @@ Rules you MUST follow:
 
     let { res: response, data } = await callGemini(apiKey, payload);
 
-    // Retry once if temporarily rate-limited
     if (response.status === 429 || response.status === 503) {
       await new Promise((r) => setTimeout(r, 1200));
       ({ res: response, data } = await callGemini(apiKey, payload));
@@ -74,11 +89,11 @@ Rules you MUST follow:
       });
     }
 
-    const reply =
+    const rawReply =
       data?.candidates?.[0]?.content?.parts?.[0]?.text ||
       "I couldn't generate an answer right now. Please try asking again.";
 
-    return res.status(200).json({ reply });
+    return res.status(200).json({ reply: cleanPlainText(rawReply) });
   } catch {
     return res.status(500).json({ error: "Server error processing your request." });
   }
