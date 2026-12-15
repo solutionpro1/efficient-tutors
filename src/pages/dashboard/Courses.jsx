@@ -1,6 +1,15 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
-import { ArrowLeft, Plus, PlayCircle, FileText, BookOpen } from "lucide-react";
+import {
+  ArrowLeft,
+  Plus,
+  PlayCircle,
+  FileText,
+  BookOpen,
+  Upload,
+  CheckCircle2,
+  Lock,
+} from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthContext";
 
@@ -20,11 +29,13 @@ function getEmbedUrl(url) {
 export default function Courses() {
   const { user, profile, loading } = useAuth();
   const [courses, setCourses] = useState([]);
+  const [enrolledIds, setEnrolledIds] = useState([]);
+  const [enrolling, setEnrolling] = useState(false);
+
   const [selectedCourse, setSelectedCourse] = useState(null);
   const [lessons, setLessons] = useState([]);
   const [activeLesson, setActiveLesson] = useState(null);
 
-  // Tutor / Super Admin forms
   const [showCourseForm, setShowCourseForm] = useState(false);
   const [courseForm, setCourseForm] = useState({
     title: "",
@@ -39,6 +50,8 @@ export default function Courses() {
     video_url: "",
     material_url: "",
   });
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [uploading, setUploading] = useState(false);
 
   const [error, setError] = useState("");
   const isTutor =
@@ -46,13 +59,18 @@ export default function Courses() {
     profile?.role === "admin" ||
     profile?.role === "super_admin";
 
-  async function fetchCourses() {
-    const { data, error: err } = await supabase
-      .from("courses")
-      .select("*")
-      .order("created_at", { ascending: false });
-    if (err) setError(err.message);
-    else setCourses(data || []);
+  async function fetchCoursesAndEnrollments() {
+    setError("");
+    const [cRes, eRes] = await Promise.all([
+      supabase.from("courses").select("*").order("created_at", { ascending: false }),
+      supabase.from("enrollments").select("course_id").eq("student_id", user.id),
+    ]);
+
+    if (cRes.error) setError(cRes.error.message);
+    else setCourses(cRes.data || []);
+
+    if (eRes.error) setError(eRes.error.message);
+    else setEnrolledIds((eRes.data || []).map((row) => row.course_id));
   }
 
   async function fetchLessons(courseId) {
@@ -70,7 +88,7 @@ export default function Courses() {
   }
 
   useEffect(() => {
-    if (user) fetchCourses();
+    if (user) fetchCoursesAndEnrollments();
   }, [user]);
 
   useEffect(() => {
@@ -85,6 +103,33 @@ export default function Courses() {
     );
   }
   if (!user) return <Navigate to="/login" replace />;
+
+  const isEnrolled =
+    isTutor || (selectedCourse && enrolledIds.includes(selectedCourse.id));
+
+  async function handleEnroll(course) {
+    setError("");
+    setEnrolling(true);
+
+    const { error: err } = await supabase.from("enrollments").insert([
+      {
+        student_id: user.id,
+        course_id: course.id,
+        amount_ngn: course.price_ngn || 0,
+        status: "active",
+        payment_reference: `OPEN-${Date.now()}`,
+      },
+    ]);
+
+    setEnrolling(false);
+
+    if (err) {
+      setError(err.message);
+      return;
+    }
+
+    setEnrolledIds((prev) => [...prev, course.id]);
+  }
 
   async function handleCreateCourse(e) {
     e.preventDefault();
@@ -122,6 +167,30 @@ export default function Courses() {
     e.preventDefault();
     if (!selectedCourse) return;
     setError("");
+    setUploading(true);
+
+    let finalMaterialUrl = lessonForm.material_url || null;
+
+    if (selectedFile) {
+      const safeName = selectedFile.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+      const filePath = `${selectedCourse.id}/${Date.now()}-${safeName}`;
+
+      const { error: uploadErr } = await supabase.storage
+        .from("course-materials")
+        .upload(filePath, selectedFile, { upsert: false });
+
+      if (uploadErr) {
+        setUploading(false);
+        setError(`File upload failed: ${uploadErr.message}`);
+        return;
+      }
+
+      const { data: publicData } = supabase.storage
+        .from("course-materials")
+        .getPublicUrl(filePath);
+
+      finalMaterialUrl = publicData.publicUrl;
+    }
 
     const { data, error: err } = await supabase
       .from("lessons")
@@ -130,12 +199,14 @@ export default function Courses() {
           course_id: selectedCourse.id,
           title: lessonForm.title,
           video_url: lessonForm.video_url || null,
-          material_url: lessonForm.material_url || null,
+          material_url: finalMaterialUrl,
           sort_order: lessons.length + 1,
         },
       ])
       .select()
       .single();
+
+    setUploading(false);
 
     if (err) {
       setError(err.message);
@@ -146,6 +217,7 @@ export default function Courses() {
     setLessons(updated);
     setActiveLesson(data);
     setLessonForm({ title: "", video_url: "", material_url: "" });
+    setSelectedFile(null);
     setShowLessonForm(false);
   }
 
@@ -179,7 +251,7 @@ export default function Courses() {
         </div>
       )}
 
-      {/* Tutor / Super Admin: Create Course Form */}
+      {/* Create Course Form */}
       {isTutor && showCourseForm && (
         <form
           onSubmit={handleCreateCourse}
@@ -238,7 +310,7 @@ export default function Courses() {
         </form>
       )}
 
-      {/* Main Layout: Course List (Left) + Lesson Player (Right) */}
+      {/* Main Layout */}
       <div className="grid lg:grid-cols-12 gap-8 items-start">
         {/* Left: Courses Sidebar */}
         <div className="lg:col-span-4 space-y-3">
@@ -253,37 +325,50 @@ export default function Courses() {
                 : "No courses published yet. Check back shortly!"}
             </div>
           ) : (
-            courses.map((course) => (
-              <button
-                key={course.id}
-                onClick={() => setSelectedCourse(course)}
-                className={`w-full text-left p-5 rounded-2xl border transition-all ${
-                  selectedCourse?.id === course.id
-                    ? "bg-navy text-cream border-navy shadow-md"
-                    : "bg-white text-navy border-navy/10 hover:border-gold"
-                }`}
-              >
-                <span
-                  className={`inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full mb-2 ${
-                    selectedCourse?.id === course.id
-                      ? "bg-gold/20 text-gold"
-                      : "bg-navy/5 text-navy/70"
+            courses.map((course) => {
+              const studentHasCourse = enrolledIds.includes(course.id);
+              const isSelected = selectedCourse?.id === course.id;
+              return (
+                <button
+                  key={course.id}
+                  onClick={() => setSelectedCourse(course)}
+                  className={`w-full text-left p-5 rounded-2xl border transition-all ${
+                    isSelected
+                      ? "bg-navy text-cream border-navy shadow-md"
+                      : "bg-white text-navy border-navy/10 hover:border-gold"
                   }`}
                 >
-                  {course.age_group}
-                </span>
-                <h3 className="font-bold text-lg leading-snug">{course.title}</h3>
-                {course.description && (
-                  <p
-                    className={`text-xs mt-1.5 line-clamp-2 ${
-                      selectedCourse?.id === course.id ? "text-cream/75" : "text-ink/70"
-                    }`}
-                  >
-                    {course.description}
-                  </p>
-                )}
-              </button>
-            ))
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span
+                      className={`inline-block text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                        isSelected
+                          ? "bg-gold/20 text-gold"
+                          : "bg-navy/5 text-navy/70"
+                      }`}
+                    >
+                      {course.age_group}
+                    </span>
+
+                    {!isTutor && studentHasCourse && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-500">
+                        <CheckCircle2 className="w-3.5 h-3.5" /> Enrolled
+                      </span>
+                    )}
+                  </div>
+
+                  <h3 className="font-bold text-lg leading-snug">{course.title}</h3>
+                  {course.description && (
+                    <p
+                      className={`text-xs mt-1.5 line-clamp-2 ${
+                        isSelected ? "text-cream/75" : "text-ink/70"
+                      }`}
+                    >
+                      {course.description}
+                    </p>
+                  )}
+                </button>
+              );
+            })
           )}
         </div>
 
@@ -296,6 +381,36 @@ export default function Courses() {
               <p className="text-sm text-ink/70">
                 Choose a course on the left to view its recorded lessons and study notes.
               </p>
+            </div>
+          ) : !isEnrolled ? (
+            /* Student Enrollment Gate */
+            <div className="bg-white rounded-3xl border border-navy/10 p-8 sm:p-10 shadow-sm text-center space-y-5">
+              <div className="w-14 h-14 rounded-2xl bg-navy text-gold flex items-center justify-center mx-auto">
+                <Lock className="w-7 h-7" />
+              </div>
+              <div className="space-y-2 max-w-md mx-auto">
+                <span className="text-xs font-bold text-gold uppercase tracking-wider">
+                  {selectedCourse.age_group}
+                </span>
+                <h2 className="text-2xl font-bold text-navy">{selectedCourse.title}</h2>
+                <p className="text-sm text-ink/75">
+                  {selectedCourse.description ||
+                    "Enroll now to unlock all video lessons, downloadable worksheets, and tutor support."}
+                </p>
+                <p className="text-lg font-bold text-navy pt-2">
+                  ₦{(selectedCourse.price_ngn || 0).toLocaleString()}{" "}
+                  <span className="text-xs font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full ml-1">
+                    Open Enrollment
+                  </span>
+                </p>
+              </div>
+              <button
+                onClick={() => handleEnroll(selectedCourse)}
+                disabled={enrolling}
+                className="px-8 py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-60"
+              >
+                {enrolling ? "Enrolling..." : "Enroll Now & Unlock Lessons"}
+              </button>
             </div>
           ) : (
             <div className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
@@ -316,7 +431,7 @@ export default function Courses() {
                 )}
               </div>
 
-              {/* Tutor / Super Admin: Add Lesson Form */}
+              {/* Add Lesson Form with Direct PDF Upload */}
               {isTutor && showLessonForm && (
                 <form
                   onSubmit={handleAddLesson}
@@ -340,20 +455,41 @@ export default function Courses() {
                     onChange={(e) => setLessonForm({ ...lessonForm, video_url: e.target.value })}
                     className="w-full px-4 py-2.5 rounded-xl border border-navy/15 bg-white text-sm"
                   />
+
+                  <div className="p-4 rounded-xl bg-white border border-dashed border-navy/25 space-y-2">
+                    <label className="flex items-center gap-2 text-xs font-bold text-navy cursor-pointer">
+                      <Upload className="w-4 h-4 text-gold" />
+                      Upload Worksheet / PDF from your computer
+                    </label>
+                    <input
+                      type="file"
+                      accept=".pdf,.doc,.docx,.ppt,.pptx"
+                      onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                      className="block w-full text-xs text-ink/70 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-navy file:text-cream file:font-semibold hover:file:bg-navy-light"
+                    />
+                    {selectedFile && (
+                      <p className="text-xs text-emerald-700 font-semibold">
+                        Selected: {selectedFile.name}
+                      </p>
+                    )}
+                  </div>
+
                   <input
                     type="url"
-                    placeholder="Study Material URL (PDF / Google Drive link)"
+                    placeholder="Or paste an external Material URL (Google Drive / PDF link)"
                     value={lessonForm.material_url}
                     onChange={(e) =>
                       setLessonForm({ ...lessonForm, material_url: e.target.value })
                     }
                     className="w-full px-4 py-2.5 rounded-xl border border-navy/15 bg-white text-sm"
                   />
+
                   <button
                     type="submit"
-                    className="px-5 py-2 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light"
+                    disabled={uploading}
+                    className="px-5 py-2 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light disabled:opacity-60"
                   >
-                    Save Lesson
+                    {uploading ? "Uploading & Saving..." : "Save Lesson"}
                   </button>
                 </form>
               )}
@@ -384,7 +520,7 @@ export default function Courses() {
                       rel="noreferrer"
                       className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-navy/5 text-navy text-sm font-bold hover:bg-gold/20 transition-colors"
                     >
-                      <FileText className="w-4 h-4 text-gold" /> Open Study Material / Worksheet
+                      <FileText className="w-4 h-4 text-gold" /> Download / Open Study Material
                     </a>
                   )}
                 </div>
@@ -413,7 +549,7 @@ export default function Courses() {
                         {idx + 1}. {lesson.title}
                       </span>
                       {lesson.material_url && (
-                        <span className="text-xs font-semibold text-navy/60">PDF included</span>
+                        <span className="text-xs font-semibold text-navy/60">File attached</span>
                       )}
                     </button>
                   ))

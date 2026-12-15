@@ -17,6 +17,7 @@ import Courses from "./pages/dashboard/Courses";
 import SuperAdmin from "./pages/dashboard/SuperAdmin";
 import LiveClasses from "./pages/dashboard/LiveClasses";
 import Chat from "./pages/dashboard/Chat";
+import StudyAssistant from "./components/StudyAssistant";
 
 export default function App() {
   return (
@@ -44,6 +45,7 @@ export default function App() {
             </Routes>
           </main>
           <Footer />
+          <StudyAssistant />
         </div>
       </BrowserRouter>
     </AuthProvider>

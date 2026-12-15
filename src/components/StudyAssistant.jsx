@@ -1,0 +1,182 @@
+import { useState, useRef, useEffect } from "react";
+import { Sparkles, X, Send, Bot } from "lucide-react";
+import { useAuth } from "../lib/AuthContext";
+
+const QUICK_PROMPTS = [
+  "How do I enroll in a course?",
+  "How do I join a live class?",
+  "Explain quadratic equations simply",
+  "Give me WAEC study tips",
+];
+
+function getFallbackReply(text) {
+  const q = text.toLowerCase();
+  if (q.includes("enroll") || q.includes("course")) {
+    return "To enroll, log in to your Dashboard → open Courses & Study Materials → select any course and click 'Enroll Now & Unlock Lessons'.";
+  }
+  if (q.includes("live") || q.includes("class") || q.includes("video")) {
+    return "Go to Dashboard → Live Online Classes. When your tutor schedules a session, click 'Join Live Classroom' to enter directly in your browser—no external links needed.";
+  }
+  if (q.includes("chat") || q.includes("tutor") || q.includes("message")) {
+    return "Open Dashboard → In-App Tutor Chat, pick your course channel on the left, and send your question directly to your tutor.";
+  }
+  return "I'm currently in offline mode. Once deployed to Vercel with your API key, I can answer any Math, English, Science, or WAEC/JAMB question live!";
+}
+
+export default function StudyAssistant() {
+  const { profile } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [input, setInput] = useState("");
+  const [thinking, setThinking] = useState(false);
+  const [messages, setMessages] = useState([
+    {
+      role: "assistant",
+      text: "Hi! I'm the Efficient Tutors Study Assistant. Ask me a study question or how to use the portal.",
+    },
+  ]);
+  const bottomRef = useRef(null);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages, open]);
+
+  async function sendMessage(textToSend) {
+    const clean = (textToSend ?? input).trim();
+    if (!clean || thinking) return;
+
+    setMessages((prev) => [...prev, { role: "user", text: clean }]);
+    setInput("");
+    setThinking(true);
+
+    try {
+      const res = await fetch("/api/study-assistant", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: clean,
+          userName: profile?.full_name || "Guest",
+        }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok || !data.reply) {
+        throw new Error(data.error || "Assistant unavailable");
+      }
+
+      setMessages((prev) => [...prev, { role: "assistant", text: data.reply }]);
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        { role: "assistant", text: getFallbackReply(clean) },
+      ]);
+    } finally {
+      setThinking(false);
+    }
+  }
+
+  return (
+    <div className="fixed bottom-5 right-5 z-50">
+      {open ? (
+        <div className="w-[340px] sm:w-[380px] h-[500px] bg-white rounded-3xl border border-navy/15 shadow-2xl flex flex-col overflow-hidden">
+          {/* Header */}
+          <div className="px-5 py-4 bg-navy text-cream flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <div className="w-8 h-8 rounded-xl bg-gold/20 text-gold flex items-center justify-center">
+                <Bot className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white leading-none">
+                  AI Study Assistant
+                </h3>
+                <span className="text-[11px] text-cream/70">
+                  Efficient Tutors Guide
+                </span>
+              </div>
+            </div>
+            <button
+              onClick={() => setOpen(false)}
+              className="p-1.5 rounded-lg hover:bg-white/10 text-cream"
+              aria-label="Close assistant"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Messages */}
+          <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-cream/40">
+            {messages.map((m, idx) => (
+              <div
+                key={idx}
+                className={`flex ${
+                  m.role === "user" ? "justify-end" : "justify-start"
+                }`}
+              >
+                <div
+                  className={`max-w-[85%] px-3.5 py-2.5 rounded-2xl text-xs sm:text-sm leading-relaxed whitespace-pre-wrap ${
+                    m.role === "user"
+                      ? "bg-navy text-cream rounded-br-sm"
+                      : "bg-white text-navy border border-navy/10 rounded-bl-sm"
+                  }`}
+                >
+                  {m.text}
+                </div>
+              </div>
+            ))}
+
+            {thinking && (
+              <div className="text-xs text-navy/60 italic px-1">Thinking...</div>
+            )}
+            <div ref={bottomRef} />
+          </div>
+
+          {/* Quick Prompts */}
+          <div className="px-3 py-2 bg-white border-t border-navy/5 flex gap-1.5 overflow-x-auto">
+            {QUICK_PROMPTS.map((prompt) => (
+              <button
+                key={prompt}
+                type="button"
+                onClick={() => sendMessage(prompt)}
+                className="shrink-0 px-2.5 py-1 rounded-full bg-cream text-navy text-[11px] font-semibold border border-navy/10 hover:border-gold transition-colors"
+              >
+                {prompt}
+              </button>
+            ))}
+          </div>
+
+          {/* Input */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              sendMessage();
+            }}
+            className="p-3 bg-white border-t border-navy/10 flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="Ask a study or portal question..."
+              className="flex-1 px-3.5 py-2.5 rounded-xl border border-navy/15 text-xs sm:text-sm focus:outline-none focus:border-gold"
+            />
+            <button
+              type="submit"
+              disabled={thinking}
+              className="p-2.5 rounded-xl bg-navy text-gold hover:bg-navy-light transition-colors disabled:opacity-50"
+              aria-label="Send message"
+            >
+              <Send className="w-4 h-4" />
+            </button>
+          </form>
+        </div>
+      ) : (
+        <button
+          onClick={() => setOpen(true)}
+          className="inline-flex items-center gap-2 px-5 py-3.5 rounded-full bg-navy text-cream font-bold text-sm shadow-xl hover:bg-navy-light transition-all border border-gold/40"
+        >
+          <Sparkles className="w-4 h-4 text-gold" /> Study Assistant
+        </button>
+      )}
+    </div>
+  );
+}
