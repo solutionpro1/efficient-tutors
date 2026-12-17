@@ -18,6 +18,18 @@ import SuperAdmin from "./pages/dashboard/SuperAdmin";
 import LiveClasses from "./pages/dashboard/LiveClasses";
 import Chat from "./pages/dashboard/Chat";
 import StudyAssistant from "./components/StudyAssistant";
+// 1. Add this import at the top with your other dashboard imports:
+import Quizzes from "./pages/dashboard/Quizzes";
+
+// 2. Add this Route inside <Routes> right next to your /dashboard/courses route:
+<Route
+  path="/dashboard/quizzes"
+  element={
+    <ProtectedRoute>
+      <Quizzes />
+    </ProtectedRoute>
+  }
+/>
 
 export default function App() {
   return (

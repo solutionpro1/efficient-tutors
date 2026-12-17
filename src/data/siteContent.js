@@ -1,5 +1,6 @@
 export const SITE = {
   brandName: "Efficient Tutors",
+  logoPath: "/logo.png", // Change to "/logo.jpg" if using a JPG file
   tagline: "Your Pathway to Academic Excellence",
   subTagline: "Learn Without Limits",
   primaryPhone: "+234 916 449 2160",
@@ -8,13 +9,15 @@ export const SITE = {
   secondaryPhone: "0913 521 8366",
   primaryEmail: "efficientscholars@gmail.com",
   audienceNote: "WAEC • UTME (JAMB) • International Students Welcome",
-  deliverySummary: "Built-In In-Browser Live Classes, Recorded Lessons & In-Person Tutorials",
+  deliverySummary:
+    "Built-In In-Browser Live Classes, Recorded Lessons & In-Person Tutorials",
 };
 
 export const SUBJECT_TRACKS = [
   {
     name: "Mathematics",
-    topics: "Algebra, Geometry, Calculus, Trigonometry, Past Questions & Speed Drills",
+    topics:
+      "Algebra, Geometry, Calculus, Trigonometry, Past Questions & Speed Drills",
   },
   {
     name: "English Language",
@@ -22,11 +25,13 @@ export const SUBJECT_TRACKS = [
   },
   {
     name: "Sciences",
-    topics: "Physics, Chemistry & Biology with worked calculations and core concepts",
+    topics:
+      "Physics, Chemistry & Biology with worked calculations and core concepts",
   },
   {
     name: "Social Sciences",
-    topics: "Structured exam notes, topic breakdowns, and guided practice questions",
+    topics:
+      "Structured exam notes, topic breakdowns, and guided practice questions",
   },
 ];
 

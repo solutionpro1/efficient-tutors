@@ -1,8 +1,9 @@
 import { useState } from "react";
 import { Link, NavLink } from "react-router-dom";
-import { Menu, X, GraduationCap, LayoutDashboard } from "lucide-react";
+import { Menu, X, LayoutDashboard } from "lucide-react";
 import { useAuth } from "../lib/AuthContext";
 import { SITE } from "../data/siteContent";
+import BrandLogo from "./BrandLogo";
 
 const navLinks = [
   { name: "Home", path: "/", end: true },
@@ -27,9 +28,7 @@ export default function Navbar() {
           onClick={() => setOpen(false)}
           className="flex items-center gap-2.5 shrink-0"
         >
-          <div className="w-10 h-10 rounded-xl bg-navy text-gold flex items-center justify-center shadow-sm">
-            <GraduationCap className="w-6 h-6" />
-          </div>
+          <BrandLogo size="md" />
           <div>
             <span className="font-serif text-xl font-bold text-navy tracking-tight block leading-none">
               {SITE.brandName}

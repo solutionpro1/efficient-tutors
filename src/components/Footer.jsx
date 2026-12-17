@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
-import { GraduationCap, Mail, Phone, MessageCircle } from "lucide-react";
+import { Mail, Phone, MessageCircle } from "lucide-react";
 import { SITE } from "../data/siteContent";
+import BrandLogo from "./BrandLogo";
 
 export default function Footer() {
   const whatsappUrl = `https://wa.me/${SITE.whatsappNumber}?text=${encodeURIComponent(
@@ -13,9 +14,7 @@ export default function Footer() {
         {/* Brand Column */}
         <div className="md:col-span-5 space-y-4">
           <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-lg bg-gold text-navy flex items-center justify-center shrink-0">
-              <GraduationCap className="w-5 h-5" />
-            </div>
+            <BrandLogo size="sm" darkBg />
             <div>
               <span className="font-serif text-xl font-bold text-white block leading-none">
                 {SITE.brandName}
