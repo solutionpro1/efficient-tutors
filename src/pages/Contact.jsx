@@ -8,8 +8,10 @@ import {
   MessageCircle,
   Globe,
   Sparkles,
+  AlertCircle,
 } from "lucide-react";
 import { SITE, SUBJECT_TRACKS } from "../data/siteContent";
+import { supabase } from "../lib/supabase";
 
 const FORMAT_OPTIONS = [
   "Built-In Online Classes",
@@ -17,21 +19,49 @@ const FORMAT_OPTIONS = [
   "International Online Program",
 ];
 
+const INITIAL_FORM = {
+  fullName: "",
+  email: "",
+  phone: "",
+  ageGroup: "Ages 14 – 18 (WAEC, UTME & Exam Prep)",
+  format: FORMAT_OPTIONS[0],
+  subject: SUBJECT_TRACKS[0].name,
+  message: "",
+};
+
 export default function Contact() {
   const [submitted, setSubmitted] = useState(false);
-  const [form, setForm] = useState({
-    fullName: "",
-    email: "",
-    phone: "",
-    ageGroup: "Ages 14 – 18 (WAEC, UTME & Exam Prep)",
-    format: FORMAT_OPTIONS[0],
-    subject: SUBJECT_TRACKS[0].name,
-    message: "",
-  });
+  const [submitting, setSubmitting] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [form, setForm] = useState(INITIAL_FORM);
 
-  function handleSubmit(e) {
+  async function handleSubmit(e) {
     e.preventDefault();
-    setSubmitted(true);
+    setSubmitting(true);
+    setErrorMsg("");
+
+    try {
+      const { error } = await supabase.from("inquiries").insert({
+        full_name: form.fullName.trim(),
+        email: form.email.trim(),
+        phone: form.phone.trim() || null,
+        age_group: form.ageGroup,
+        learning_format: form.format,
+        subject: form.subject,
+        message: form.message.trim(),
+        status: "new",
+      });
+
+      if (error) throw error;
+      setSubmitted(true);
+    } catch (err) {
+      setErrorMsg(
+        err.message ||
+          "We couldn't save your message right now. Please try again or reach us on WhatsApp."
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   const whatsappDirectUrl = `https://wa.me/${SITE.whatsappNumber}?text=${encodeURIComponent(
@@ -136,12 +166,17 @@ export default function Contact() {
             <div className="py-10 text-center space-y-5">
               <CheckCircle2 className="w-12 h-12 text-emerald-600 mx-auto" />
               <div className="space-y-2">
-                <h2 className="text-2xl font-bold text-navy">Inquiry Received!</h2>
+                <h2 className="text-2xl font-bold text-navy">Inquiry Saved!</h2>
                 <p className="text-ink/75 max-w-md mx-auto text-sm leading-relaxed">
-                  Thanks, <span className="font-semibold text-navy">{form.fullName}</span>.
-                  Our {SITE.brandName} team will reply to{" "}
+                  Thanks,{" "}
+                  <span className="font-semibold text-navy">{form.fullName}</span>.
+                  Your{" "}
+                  <span className="font-semibold text-navy">
+                    {form.format.toLowerCase()}
+                  </span>{" "}
+                  request has been logged for our team, and we&apos;ll reply to{" "}
                   <span className="font-semibold text-navy">{form.email}</span>{" "}
-                  shortly regarding your {form.format.toLowerCase()} request.
+                  shortly.
                 </p>
               </div>
 
@@ -152,20 +187,13 @@ export default function Contact() {
                   rel="noreferrer"
                   className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-bold hover:bg-emerald-700 transition-colors"
                 >
-                  <MessageCircle className="w-4 h-4" /> Send Copy via WhatsApp
+                  <MessageCircle className="w-4 h-4" /> Follow Up on WhatsApp
                 </a>
                 <button
+                  type="button"
                   onClick={() => {
                     setSubmitted(false);
-                    setForm({
-                      fullName: "",
-                      email: "",
-                      phone: "",
-                      ageGroup: "Ages 14 – 18 (WAEC, UTME & Exam Prep)",
-                      format: FORMAT_OPTIONS[0],
-                      subject: SUBJECT_TRACKS[0].name,
-                      message: "",
-                    });
+                    setForm(INITIAL_FORM);
                   }}
                   className="px-4 py-2.5 text-sm font-semibold text-navy/75 hover:text-gold"
                 >
@@ -175,6 +203,13 @@ export default function Contact() {
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-5">
+              {errorMsg && (
+                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{errorMsg}</span>
+                </div>
+              )}
+
               <div className="grid sm:grid-cols-2 gap-5">
                 <div>
                   <label className="block text-sm font-semibold text-navy mb-1.5">
@@ -291,9 +326,11 @@ export default function Contact() {
 
               <button
                 type="submit"
-                className="inline-flex items-center justify-center gap-2 w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors"
+                disabled={submitting}
+                className="inline-flex items-center justify-center gap-2 w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-60"
               >
-                <Send className="w-4 h-4" /> Send Message
+                <Send className="w-4 h-4" />
+                {submitting ? "Saving Inquiry..." : "Send Message"}
               </button>
             </form>
           )}
