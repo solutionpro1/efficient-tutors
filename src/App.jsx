@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route } from "react-router-dom";
 import { AuthProvider } from "./lib/AuthContext";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
+import StudyAssistant from "./components/StudyAssistant";
 import Home from "./pages/Home";
 import About from "./pages/About";
 import Services from "./pages/Services";
@@ -14,22 +15,10 @@ import Login from "./pages/Login";
 import Signup from "./pages/Signup";
 import Dashboard from "./pages/dashboard/Dashboard";
 import Courses from "./pages/dashboard/Courses";
+import Quizzes from "./pages/dashboard/Quizzes";
 import SuperAdmin from "./pages/dashboard/SuperAdmin";
 import LiveClasses from "./pages/dashboard/LiveClasses";
 import Chat from "./pages/dashboard/Chat";
-import StudyAssistant from "./components/StudyAssistant";
-// 1. Add this import at the top with your other dashboard imports:
-import Quizzes from "./pages/dashboard/Quizzes";
-
-// 2. Add this Route inside <Routes> right next to your /dashboard/courses route:
-<Route
-  path="/dashboard/quizzes"
-  element={
-    <ProtectedRoute>
-      <Quizzes />
-    </ProtectedRoute>
-  }
-/>
 
 export default function App() {
   return (
@@ -51,6 +40,7 @@ export default function App() {
               <Route path="/signup" element={<Signup />} />
               <Route path="/dashboard" element={<Dashboard />} />
               <Route path="/dashboard/courses" element={<Courses />} />
+              <Route path="/dashboard/quizzes" element={<Quizzes />} />
               <Route path="/dashboard/admin" element={<SuperAdmin />} />
               <Route path="/dashboard/live" element={<LiveClasses />} />
               <Route path="/dashboard/chat" element={<Chat />} />
