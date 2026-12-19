@@ -1,8 +1,10 @@
-import { BrowserRouter, Routes, Route } from "react-router-dom";
+import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { Analytics } from "@vercel/analytics/react";
 import { AuthProvider } from "./lib/AuthContext";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
 import StudyAssistant from "./components/StudyAssistant";
+import ProtectedRoute from "./components/ProtectedRoute";
 import Home from "./pages/Home";
 import About from "./pages/About";
 import Services from "./pages/Services";
@@ -28,6 +30,7 @@ export default function App() {
           <Navbar />
           <main className="flex-1">
             <Routes>
+              {/* Public Routes */}
               <Route path="/" element={<Home />} />
               <Route path="/about" element={<About />} />
               <Route path="/services" element={<Services />} />
@@ -38,16 +41,64 @@ export default function App() {
               <Route path="/legal" element={<Legal />} />
               <Route path="/login" element={<Login />} />
               <Route path="/signup" element={<Signup />} />
-              <Route path="/dashboard" element={<Dashboard />} />
-              <Route path="/dashboard/courses" element={<Courses />} />
-              <Route path="/dashboard/quizzes" element={<Quizzes />} />
-              <Route path="/dashboard/admin" element={<SuperAdmin />} />
-              <Route path="/dashboard/live" element={<LiveClasses />} />
-              <Route path="/dashboard/chat" element={<Chat />} />
+
+              {/* Protected Portal Routes */}
+              <Route
+                path="/dashboard"
+                element={
+                  <ProtectedRoute>
+                    <Dashboard />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/dashboard/courses"
+                element={
+                  <ProtectedRoute>
+                    <Courses />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/dashboard/quizzes"
+                element={
+                  <ProtectedRoute>
+                    <Quizzes />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/dashboard/live"
+                element={
+                  <ProtectedRoute>
+                    <LiveClasses />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/dashboard/chat"
+                element={
+                  <ProtectedRoute>
+                    <Chat />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/dashboard/admin"
+                element={
+                  <ProtectedRoute allowedRoles={["admin", "super_admin"]}>
+                    <SuperAdmin />
+                  </ProtectedRoute>
+                }
+              />
+
+              {/* Fallback for unknown URLs */}
+              <Route path="*" element={<Navigate to="/" replace />} />
             </Routes>
           </main>
           <Footer />
           <StudyAssistant />
+          <Analytics />
         </div>
       </BrowserRouter>
     </AuthProvider>
