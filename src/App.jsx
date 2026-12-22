@@ -15,6 +15,7 @@ import Contact from "./pages/Contact";
 import Legal from "./pages/Legal";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
+import ResetPassword from "./pages/ResetPassword";
 import Dashboard from "./pages/dashboard/Dashboard";
 import Courses from "./pages/dashboard/Courses";
 import Quizzes from "./pages/dashboard/Quizzes";
@@ -41,6 +42,7 @@ export default function App() {
               <Route path="/legal" element={<Legal />} />
               <Route path="/login" element={<Login />} />
               <Route path="/signup" element={<Signup />} />
+              <Route path="/reset-password" element={<ResetPassword />} />
 
               {/* Protected Portal Routes */}
               <Route
