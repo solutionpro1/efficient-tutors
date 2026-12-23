@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   BookOpen,
@@ -10,11 +10,22 @@ import {
   ArrowRight,
   Award,
   Sparkles,
+  Calendar,
+  Clock,
 } from "lucide-react";
 import { useAuth } from "../../lib/AuthContext";
 import { supabase } from "../../lib/supabase";
 import { SITE } from "../../data/siteContent";
 import BrandLogo from "../../components/BrandLogo";
+import StudyPlanSetup from "./StudyPlanSetup";
+
+function format12Hour(timeStr) {
+  if (!timeStr) return "";
+  const [hRaw, m] = timeStr.slice(0, 5).split(":").map(Number);
+  const period = hRaw >= 12 ? "PM" : "AM";
+  const h12 = hRaw % 12 === 0 ? 12 : hRaw % 12;
+  return `${h12}:${String(m).padStart(2, "0")} ${period}`;
+}
 
 export default function Dashboard() {
   const { user, profile, signOut } = useAuth();
@@ -25,53 +36,118 @@ export default function Dashboard() {
     attempts: 0,
     bestScore: null,
   });
+  const [studyPlans, setStudyPlans] = useState([]);
+  const [planLoaded, setPlanLoaded] = useState(false);
+  const [skipSetup, setSkipSetup] = useState(false);
 
   const isAdmin = ["admin", "super_admin"].includes(profile?.role);
+  const isTutor = profile?.role === "tutor";
+  const isStudent = !isAdmin && !isTutor;
+
   const roleLabel =
     profile?.role === "super_admin"
       ? "Super Admin"
       : profile?.role === "admin"
       ? "Admin"
-      : profile?.role === "tutor"
+      : isTutor
       ? "Tutor"
       : "Student";
 
-  useEffect(() => {
+  const loadDashboardData = useCallback(async () => {
     if (!user) return;
-    async function loadStats() {
-      const [{ count: enrollCount }, { data: attemptRows }] = await Promise.all([
-        supabase
-          .from("enrollments")
-          .select("id", { count: "exact", head: true })
-          .eq("student_id", user.id),
-        supabase
-          .from("quiz_attempts")
-          .select("score, total_questions")
-          .eq("student_id", user.id),
-      ]);
 
-      const attemptsList = attemptRows || [];
-      const best =
-        attemptsList.length > 0
-          ? Math.max(
-              ...attemptsList.map((a) =>
-                Math.round((a.score / Math.max(1, a.total_questions)) * 100)
-              )
+    const [
+      { count: enrollCount },
+      { data: attemptRows },
+      { data: planRows, error: planErr },
+    ] = await Promise.all([
+      supabase
+        .from("enrollments")
+        .select("id", { count: "exact", head: true })
+        .eq("student_id", user.id),
+      supabase
+        .from("quiz_attempts")
+        .select("score, total_questions")
+        .eq("student_id", user.id),
+      supabase
+        .from("student_course_plans")
+        .select(
+          "id, subject_name, frequency_type, contacts_count, status, course_appointments(id, frequency_type, day_of_week, appointment_date, start_time, end_time)"
+        )
+        .eq("student_id", user.id)
+        .order("created_at", { ascending: true }),
+    ]);
+
+    const attemptsList = attemptRows || [];
+    const best =
+      attemptsList.length > 0
+        ? Math.max(
+            ...attemptsList.map((a) =>
+              Math.round((a.score / Math.max(1, a.total_questions)) * 100)
             )
-          : null;
+          )
+        : null;
 
-      setStats({
-        enrollments: enrollCount || 0,
-        attempts: attemptsList.length,
-        bestScore: best,
-      });
+    setStats({
+      enrollments: enrollCount || 0,
+      attempts: attemptsList.length,
+      bestScore: best,
+    });
+
+    if (!planErr) {
+      setStudyPlans(planRows || []);
     }
-    loadStats();
+    setPlanLoaded(true);
   }, [user]);
+
+  useEffect(() => {
+    loadDashboardData();
+  }, [loadDashboardData]);
 
   async function handleLogout() {
     await signOut();
     navigate("/login");
+  }
+
+  // First-time student onboarding: open the Subject & 1-Hour Appointment form right after login
+  if (isStudent && planLoaded && studyPlans.length === 0 && !skipSetup) {
+    return (
+      <div className="max-w-5xl mx-auto px-4 pt-8 pb-12 space-y-4">
+        <div className="rounded-2xl bg-navy text-cream px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <p className="text-xs uppercase tracking-widest text-gold font-bold">
+              Step 1 of Your Student Setup
+            </p>
+            <p className="text-sm text-cream/90">
+              Welcome,{" "}
+              <strong>
+                {profile?.full_name || user?.email?.split("@")[0] || "Scholar"}
+              </strong>
+              ! Tell us the subject(s) you want and book your 1-hour contact
+              appointments below.
+            </p>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => setSkipSetup(true)}
+              className="text-xs font-semibold text-cream/80 hover:text-gold transition-colors"
+            >
+              Skip for now →
+            </button>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/20 text-xs font-semibold hover:border-gold hover:text-gold transition-colors"
+            >
+              <LogOut className="w-3.5 h-3.5" /> Sign Out
+            </button>
+          </div>
+        </div>
+
+        <StudyPlanSetup onComplete={loadDashboardData} />
+      </div>
+    );
   }
 
   const modules = [
@@ -128,11 +204,13 @@ export default function Dashboard() {
               <span className="text-xs text-cream/70">{SITE.brandName}</span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-bold text-white">
-              Welcome back, {profile?.full_name || user?.email?.split("@")[0] || "Scholar"}
+              Welcome back,{" "}
+              {profile?.full_name || user?.email?.split("@")[0] || "Scholar"}
             </h1>
             <p className="text-sm text-cream/75 max-w-xl">
-              Jump into your built-in live classroom, download course PDFs, or sharpen
-              your speed with a timed UTME/WAEC CBT mock test.
+              Manage your 1-hour subject appointments, jump into built-in live
+              classes, download PDFs, or sharpen your speed with timed CBT
+              practice.
             </p>
           </div>
         </div>
@@ -161,9 +239,11 @@ export default function Dashboard() {
         <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
-              Enrolled Courses
+              {isStudent ? "Selected Subjects" : "Enrolled Courses"}
             </p>
-            <p className="text-2xl font-bold text-navy mt-1">{stats.enrollments}</p>
+            <p className="text-2xl font-bold text-navy mt-1">
+              {isStudent ? studyPlans.length : stats.enrollments}
+            </p>
           </div>
           <BookOpen className="w-7 h-7 text-gold" />
         </div>
@@ -173,7 +253,9 @@ export default function Dashboard() {
             <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
               CBT Mocks Taken
             </p>
-            <p className="text-2xl font-bold text-navy mt-1">{stats.attempts}</p>
+            <p className="text-2xl font-bold text-navy mt-1">
+              {stats.attempts}
+            </p>
           </div>
           <ClipboardCheck className="w-7 h-7 text-gold" />
         </div>
@@ -190,6 +272,93 @@ export default function Dashboard() {
           <Award className="w-7 h-7 text-gold" />
         </div>
       </section>
+
+      {/* Student Subject & 1-Hour Contact Appointments Summary */}
+      {isStudent && (
+        <section className="rounded-3xl bg-white border border-navy/10 shadow-sm p-6 sm:p-7 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-navy text-gold flex items-center justify-center shrink-0">
+                <Calendar className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="text-lg sm:text-xl font-bold text-navy">
+                  My Subjects &amp; 1-Hour Contact Appointments
+                </h2>
+                <p className="text-xs sm:text-sm text-ink/70">
+                  {studyPlans.length > 0
+                    ? "Your personalized weekly/monthly contact schedule (1 hour per course session)."
+                    : "You haven't selected your subjects or contact appointments yet."}
+                </p>
+              </div>
+            </div>
+
+            <Link
+              to="/dashboard/study-plan"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light transition-colors self-start sm:self-auto"
+            >
+              {studyPlans.length > 0
+                ? "Manage Schedule"
+                : "Set Up Subjects & Appointments"}{" "}
+              <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+
+          {studyPlans.length > 0 && (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {studyPlans.map((plan) => (
+                <div
+                  key={plan.id}
+                  className="p-4 rounded-2xl bg-cream border border-navy/10 space-y-2.5"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <p className="font-bold text-navy text-sm">
+                        {plan.subject_name}
+                      </p>
+                      <p className="text-xs text-ink/70">
+                        {plan.contacts_count}{" "}
+                        {plan.contacts_count === 1 ? "contact" : "contacts"} /{" "}
+                        {plan.frequency_type === "weekly" ? "week" : "month"} •
+                        1 hr
+                      </p>
+                    </div>
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                        plan.status === "confirmed"
+                          ? "bg-emerald-100 text-emerald-800"
+                          : "bg-amber-100 text-amber-800"
+                      }`}
+                    >
+                      {plan.status === "confirmed" ? "Confirmed" : "Pending"}
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5 pt-1">
+                    {(plan.course_appointments || []).map((appt) => (
+                      <div
+                        key={appt.id}
+                        className="flex items-center justify-between text-xs bg-white px-3 py-1.5 rounded-lg border border-navy/10"
+                      >
+                        <span className="font-semibold text-navy">
+                          {appt.frequency_type === "weekly"
+                            ? appt.day_of_week
+                            : appt.appointment_date}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-mono text-[11px] text-gold font-bold">
+                          <Clock className="w-3 h-3" />
+                          {format12Hour(appt.start_time)}–
+                          {format12Hour(appt.end_time)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
 
       {/* Core LMS Module Cards */}
       <section className="grid md:grid-cols-2 gap-6">
@@ -248,8 +417,8 @@ export default function Dashboard() {
               Need instant step-by-step help while studying?
             </p>
             <p className="text-xs text-ink/70">
-              Click the Study Assistant button at the bottom-right corner anytime for
-              fast WAEC/UTME explanations.
+              Click the Study Assistant button at the bottom-right corner
+              anytime for fast WAEC/UTME explanations.
             </p>
           </div>
         </div>

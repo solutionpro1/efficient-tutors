@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -12,6 +12,8 @@ import {
   CheckCircle2,
   AlertCircle,
   Lock,
+  Calendar,
+  Clock,
 } from "lucide-react";
 import { useAuth } from "../../lib/AuthContext";
 import { supabase } from "../../lib/supabase";
@@ -26,28 +28,50 @@ const ROLE_BADGES = {
   student: "bg-emerald-50 text-emerald-800 border-emerald-200",
 };
 
+const PLAN_STATUS_BADGES = {
+  confirmed: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  pending: "bg-amber-50 text-amber-800 border-amber-200",
+  paused: "bg-slate-100 text-slate-700 border-slate-200",
+};
+
+function format12Hour(timeStr) {
+  if (!timeStr) return "";
+  const [hRaw, m] = timeStr.slice(0, 5).split(":").map(Number);
+  const period = hRaw >= 12 ? "PM" : "AM";
+  const h12 = hRaw % 12 === 0 ? 12 : hRaw % 12;
+  return `${h12}:${String(m).padStart(2, "0")} ${period}`;
+}
+
 export default function SuperAdmin() {
   const { user, profile, loading: authLoading } = useAuth();
   const isAdmin = ["admin", "super_admin"].includes(profile?.role);
   const isSuperAdmin = profile?.role === "super_admin";
 
   const [users, setUsers] = useState([]);
+  const [studyPlans, setStudyPlans] = useState([]);
+  const [plansError, setPlansError] = useState("");
   const [stats, setStats] = useState({
     users: 0,
     courses: 0,
     quizzes: 0,
     newLeads: 0,
+    pendingPlans: 0,
   });
+
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
-  const [activeTab, setActiveTab] = useState("all"); // all | users | leads
+  const [planSearch, setPlanSearch] = useState("");
+  const [planStatusFilter, setPlanStatusFilter] = useState("all"); // all | pending | confirmed | paused
+  const [activeTab, setActiveTab] = useState("all"); // all | schedules | leads | users
   const [updatingId, setUpdatingId] = useState(null);
+  const [updatingPlanKey, setUpdatingPlanKey] = useState(null);
   const [feedback, setFeedback] = useState({ type: "", text: "" });
 
   async function loadAdminData() {
     setLoading(true);
     setFeedback({ type: "", text: "" });
+    setPlansError("");
 
     try {
       const [
@@ -55,6 +79,7 @@ export default function SuperAdmin() {
         { count: coursesCount },
         { count: quizzesCount },
         { count: newLeadsCount },
+        { data: planRows, error: planQueryErr },
       ] = await Promise.all([
         supabase
           .from("profiles")
@@ -66,17 +91,36 @@ export default function SuperAdmin() {
           .from("inquiries")
           .select("id", { count: "exact", head: true })
           .eq("status", "new"),
+        supabase
+          .from("student_course_plans")
+          .select("*, course_appointments(*)")
+          .order("created_at", { ascending: false }),
       ]);
 
       if (profilesErr) throw profilesErr;
 
       const list = profileRows || [];
       setUsers(list);
+
+      let plansList = [];
+      if (planQueryErr) {
+        setPlansError(
+          planQueryErr.message ||
+            "Could not load student study plans. Make sure the SQL migration has been run in Supabase."
+        );
+      } else {
+        plansList = planRows || [];
+      }
+      setStudyPlans(plansList);
+
+      const pendingCount = plansList.filter((p) => p.status === "pending").length;
+
       setStats({
         users: list.length,
         courses: coursesCount || 0,
         quizzes: quizzesCount || 0,
         newLeads: newLeadsCount || 0,
+        pendingPlans: pendingCount,
       });
     } catch (err) {
       setFeedback({
@@ -134,12 +178,150 @@ export default function SuperAdmin() {
     } catch (err) {
       setFeedback({
         type: "error",
-        text: err.message || "Failed to update role. Check Supabase RLS policies on profiles.",
+        text:
+          err.message ||
+          "Failed to update role. Check Supabase RLS policies on profiles.",
       });
     } finally {
       setUpdatingId(null);
     }
   }
+
+  async function handlePlanStatusChange(plan, nextStatus, studentLabel) {
+    setUpdatingPlanKey(plan.id);
+    setFeedback({ type: "", text: "" });
+
+    try {
+      const { error } = await supabase
+        .from("student_course_plans")
+        .update({ status: nextStatus, updated_at: new Date().toISOString() })
+        .eq("id", plan.id);
+
+      if (error) throw error;
+
+      setStudyPlans((prev) => {
+        const updated = prev.map((p) =>
+          p.id === plan.id ? { ...p, status: nextStatus } : p
+        );
+        setStats((s) => ({
+          ...s,
+          pendingPlans: updated.filter((p) => p.status === "pending").length,
+        }));
+        return updated;
+      });
+
+      setFeedback({
+        type: "success",
+        text: `Marked ${studentLabel}'s ${plan.subject_name} schedule as ${nextStatus}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not update schedule status.",
+      });
+    } finally {
+      setUpdatingPlanKey(null);
+    }
+  }
+
+  async function handleConfirmAllForStudent(studentId, studentLabel) {
+    setUpdatingPlanKey(`student:${studentId}`);
+    setFeedback({ type: "", text: "" });
+
+    try {
+      const { error } = await supabase
+        .from("student_course_plans")
+        .update({ status: "confirmed", updated_at: new Date().toISOString() })
+        .eq("student_id", studentId);
+
+      if (error) throw error;
+
+      setStudyPlans((prev) => {
+        const updated = prev.map((p) =>
+          p.student_id === studentId ? { ...p, status: "confirmed" } : p
+        );
+        setStats((s) => ({
+          ...s,
+          pendingPlans: updated.filter((p) => p.status === "pending").length,
+        }));
+        return updated;
+      });
+
+      setFeedback({
+        type: "success",
+        text: `Confirmed all subject schedules for ${studentLabel}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not confirm student's schedules.",
+      });
+    } finally {
+      setUpdatingPlanKey(null);
+    }
+  }
+
+  // Map student_id -> profile for clean lookup
+  const profilesById = useMemo(() => {
+    const map = {};
+    users.forEach((u) => {
+      map[u.id] = u;
+    });
+    return map;
+  }, [users]);
+
+  // Group study plans per student with filters applied
+  const groupedStudentPlans = useMemo(() => {
+    const term = planSearch.trim().toLowerCase();
+    const groupsMap = new Map();
+
+    studyPlans.forEach((plan) => {
+      if (planStatusFilter !== "all" && plan.status !== planStatusFilter) {
+        return;
+      }
+
+      const studentProfile = profilesById[plan.student_id];
+      const studentName = studentProfile?.full_name || "Unnamed Student";
+      const studentEmail =
+        studentProfile?.email || `ID: ${plan.student_id.slice(0, 8)}...`;
+
+      const matchesSearch =
+        !term ||
+        studentName.toLowerCase().includes(term) ||
+        studentEmail.toLowerCase().includes(term) ||
+        String(plan.subject_name || "").toLowerCase().includes(term);
+
+      if (!matchesSearch) return;
+
+      if (!groupsMap.has(plan.student_id)) {
+        groupsMap.set(plan.student_id, {
+          student_id: plan.student_id,
+          studentName,
+          studentEmail,
+          notes: plan.notes || "",
+          plans: [],
+        });
+      }
+
+      const entry = groupsMap.get(plan.student_id);
+      if (!entry.notes && plan.notes) entry.notes = plan.notes;
+      entry.plans.push(plan);
+    });
+
+    return Array.from(groupsMap.values()).map((group) => {
+      let weeklyHours = 0;
+      let monthlyHours = 0;
+      group.plans.forEach((p) => {
+        if (p.frequency_type === "weekly") weeklyHours += p.contacts_count;
+        else monthlyHours += p.contacts_count;
+      });
+      return {
+        ...group,
+        estMonthlyHours: weeklyHours * 4 + monthlyHours,
+        hasPending: group.plans.some((p) => p.status !== "confirmed"),
+      };
+    });
+  }, [studyPlans, profilesById, planSearch, planStatusFilter]);
 
   if (authLoading) {
     return (
@@ -203,8 +385,8 @@ export default function SuperAdmin() {
               </span>
             </div>
             <p className="text-sm text-cream/75 max-w-xl">
-              Manage student &amp; tutor roles, monitor platform activity, and
-              follow up on Online, In-Person, and International tutoring leads.
+              Review student subject bookings &amp; 1-hour contact appointments,
+              manage student &amp; tutor roles, and follow up on incoming leads.
             </p>
           </div>
         </div>
@@ -214,13 +396,27 @@ export default function SuperAdmin() {
           onClick={loadAdminData}
           className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/10 text-cream text-xs sm:text-sm font-bold hover:bg-white/20 transition-colors shrink-0"
         >
-          <RefreshCw className={`w-4 h-4 text-gold ${loading ? "animate-spin" : ""}`} />
+          <RefreshCw
+            className={`w-4 h-4 text-gold ${loading ? "animate-spin" : ""}`}
+          />
           Refresh All
         </button>
       </section>
 
       {/* Top KPI Cards */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
+        <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
+              Pending Plans
+            </p>
+            <p className="text-2xl sm:text-3xl font-bold text-gold mt-1">
+              {stats.pendingPlans}
+            </p>
+          </div>
+          <Calendar className="w-7 h-7 text-gold shrink-0" />
+        </div>
+
         <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
@@ -257,7 +453,7 @@ export default function SuperAdmin() {
           <ClipboardCheck className="w-7 h-7 text-gold shrink-0" />
         </div>
 
-        <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
+        <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between col-span-2 sm:col-span-1">
           <div>
             <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
               New Leads
@@ -274,6 +470,10 @@ export default function SuperAdmin() {
       <div className="flex flex-wrap gap-2">
         {[
           { key: "all", label: "Show All Panels" },
+          {
+            key: "schedules",
+            label: `Study Plans (${stats.pendingPlans} Pending)`,
+          },
           { key: "leads", label: `Contact Leads (${stats.newLeads} New)` },
           { key: "users", label: `Users & Roles (${stats.users})` },
         ].map((tab) => (
@@ -310,6 +510,197 @@ export default function SuperAdmin() {
         </div>
       )}
 
+      {/* STUDENT STUDY PLANS & 1-HOUR APPOINTMENTS PANEL */}
+      {(activeTab === "all" || activeTab === "schedules") && (
+        <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            <div>
+              <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                Student Schedules
+              </span>
+              <h2 className="text-2xl font-bold text-navy mt-1">
+                Subjects &amp; 1-Hour Contact Appointments
+              </h2>
+              <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
+                Review each student&apos;s selected subjects, weekly or monthly
+                contact frequency, and individual 1-hour session times.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row gap-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={planSearch}
+                  onChange={(e) => setPlanSearch(e.target.value)}
+                  placeholder="Search student or subject..."
+                  className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full sm:w-64"
+                />
+              </div>
+
+              <select
+                value={planStatusFilter}
+                onChange={(e) => setPlanStatusFilter(e.target.value)}
+                className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+              >
+                <option value="all">All Statuses</option>
+                <option value="pending">Pending</option>
+                <option value="confirmed">Confirmed</option>
+                <option value="paused">Paused</option>
+              </select>
+            </div>
+          </div>
+
+          {plansError ? (
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>{plansError}</span>
+            </div>
+          ) : loading ? (
+            <div className="py-10 text-center text-sm text-navy/60">
+              Loading student schedules...
+            </div>
+          ) : groupedStudentPlans.length === 0 ? (
+            <div className="py-10 text-center text-sm text-ink/70 bg-cream/50 rounded-2xl border border-navy/10">
+              {studyPlans.length === 0
+                ? "No students have submitted a subject schedule yet."
+                : "No schedules match your current filter."}
+            </div>
+          ) : (
+            <div className="space-y-5">
+              {groupedStudentPlans.map((group) => (
+                <div
+                  key={group.student_id}
+                  className="p-5 sm:p-6 rounded-2xl bg-cream/60 border border-navy/10 space-y-4"
+                >
+                  {/* Student Header */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-navy/10">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-lg font-bold text-navy">
+                          {group.studentName}
+                        </h3>
+                        <span className="px-2.5 py-0.5 rounded-full bg-navy text-gold text-xs font-bold">
+                          {group.plans.length}{" "}
+                          {group.plans.length === 1 ? "Subject" : "Subjects"} •
+                          Est. {group.estMonthlyHours} hrs/mo
+                        </span>
+                      </div>
+                      <p className="text-xs text-ink/70 mt-0.5">
+                        {group.studentEmail}
+                      </p>
+                      {group.notes && (
+                        <p className="text-xs text-navy/80 mt-2 bg-white px-3 py-1.5 rounded-lg border border-navy/10 inline-block">
+                          <strong>Goal / Notes:</strong> {group.notes}
+                        </p>
+                      )}
+                    </div>
+
+                    {group.hasPending && (
+                      <button
+                        type="button"
+                        disabled={
+                          updatingPlanKey === `student:${group.student_id}`
+                        }
+                        onClick={() =>
+                          handleConfirmAllForStudent(
+                            group.student_id,
+                            group.studentName
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light transition-colors disabled:opacity-50 self-start sm:self-auto"
+                      >
+                        <CheckCircle2 className="w-4 h-4 text-gold" />
+                        {updatingPlanKey === `student:${group.student_id}`
+                          ? "Confirming..."
+                          : "Confirm All Subjects"}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Per-Subject Cards */}
+                  <div className="grid md:grid-cols-2 gap-4">
+                    {group.plans.map((plan) => (
+                      <div
+                        key={plan.id}
+                        className="p-4 rounded-2xl bg-white border border-navy/10 space-y-3"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="font-bold text-navy">
+                              {plan.subject_name}
+                            </p>
+                            <p className="text-xs text-ink/70">
+                              {plan.contacts_count}{" "}
+                              {plan.contacts_count === 1
+                                ? "contact"
+                                : "contacts"}{" "}
+                              {plan.frequency_type === "weekly"
+                                ? "per week"
+                                : "per month"}{" "}
+                              • {plan.duration_minutes || 60} mins each
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border capitalize ${
+                                PLAN_STATUS_BADGES[plan.status] ||
+                                PLAN_STATUS_BADGES.pending
+                              }`}
+                            >
+                              {plan.status}
+                            </span>
+                            <select
+                              disabled={updatingPlanKey === plan.id}
+                              value={plan.status}
+                              onChange={(e) =>
+                                handlePlanStatusChange(
+                                  plan,
+                                  e.target.value,
+                                  group.studentName
+                                )
+                              }
+                              className="px-2 py-1 rounded-lg border border-navy/15 bg-white text-[11px] font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-50"
+                            >
+                              <option value="pending">Pending</option>
+                              <option value="confirmed">Confirm</option>
+                              <option value="paused">Pause</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="space-y-1.5">
+                          {(plan.course_appointments || []).map((appt, idx) => (
+                            <div
+                              key={appt.id}
+                              className="flex items-center justify-between text-xs px-3 py-1.5 rounded-lg bg-cream/70 border border-navy/10"
+                            >
+                              <span className="font-semibold text-navy">
+                                Session {idx + 1}:{" "}
+                                {appt.frequency_type === "weekly"
+                                  ? `Every ${appt.day_of_week}`
+                                  : appt.appointment_date}
+                              </span>
+                              <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-gold">
+                                <Clock className="w-3 h-3" />
+                                {format12Hour(appt.start_time)} –{" "}
+                                {format12Hour(appt.end_time)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* LEADS & INQUIRIES PANEL */}
       {(activeTab === "all" || activeTab === "leads") && <LeadsManager />}
 
@@ -325,8 +716,8 @@ export default function SuperAdmin() {
                 Users &amp; Role Management
               </h2>
               <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
-                Promote verified instructors to Tutor or Admin, or manage student
-                accounts.
+                Promote verified instructors to Tutor or Admin, or manage
+                student accounts.
               </p>
             </div>
 
@@ -391,7 +782,8 @@ export default function SuperAdmin() {
                             )}
                           </p>
                           <p className="text-xs text-ink/65">
-                            {account.email || `ID: ${account.id.slice(0, 8)}...`}
+                            {account.email ||
+                              `ID: ${account.id.slice(0, 8)}...`}
                           </p>
                         </td>
 
