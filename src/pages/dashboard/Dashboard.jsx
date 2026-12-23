@@ -12,6 +12,8 @@ import {
   Sparkles,
   Calendar,
   Clock,
+  Receipt,
+  Lock,
 } from "lucide-react";
 import { useAuth } from "../../lib/AuthContext";
 import { supabase } from "../../lib/supabase";
@@ -27,17 +29,26 @@ function format12Hour(timeStr) {
   return `${h12}:${String(m).padStart(2, "0")} ${period}`;
 }
 
+function formatNaira(amount) {
+  return `₦${Number(amount || 0).toLocaleString("en-NG")}`;
+}
+
+const PLAN_BADGES = {
+  active: { label: "Active • Paid", cls: "bg-emerald-100 text-emerald-800" },
+  confirmed: { label: "Confirmed", cls: "bg-emerald-100 text-emerald-800" },
+  invoiced: { label: "Invoice Ready", cls: "bg-amber-100 text-amber-900" },
+  pending: { label: "Pending Review", cls: "bg-slate-100 text-slate-700" },
+  paused: { label: "Paused", cls: "bg-slate-100 text-slate-600" },
+};
+
 export default function Dashboard() {
   const { user, profile, signOut } = useAuth();
   const navigate = useNavigate();
 
-  const [stats, setStats] = useState({
-    enrollments: 0,
-    attempts: 0,
-    bestScore: null,
-  });
+  const [stats, setStats] = useState({ attempts: 0, bestScore: null });
   const [studyPlans, setStudyPlans] = useState([]);
-  const [planLoaded, setPlanLoaded] = useState(false);
+  const [invoices, setInvoices] = useState([]);
+  const [dataLoaded, setDataLoaded] = useState(false);
   const [skipSetup, setSkipSetup] = useState(false);
 
   const isAdmin = ["admin", "super_admin"].includes(profile?.role);
@@ -57,14 +68,10 @@ export default function Dashboard() {
     if (!user) return;
 
     const [
-      { count: enrollCount },
       { data: attemptRows },
       { data: planRows, error: planErr },
+      { data: invRows, error: invErr },
     ] = await Promise.all([
-      supabase
-        .from("enrollments")
-        .select("id", { count: "exact", head: true })
-        .eq("student_id", user.id),
       supabase
         .from("quiz_attempts")
         .select("score, total_questions")
@@ -76,6 +83,11 @@ export default function Dashboard() {
         )
         .eq("student_id", user.id)
         .order("created_at", { ascending: true }),
+      supabase
+        .from("invoices")
+        .select("id, invoice_number, receipt_number, amount_ngn, status, due_date")
+        .eq("student_id", user.id)
+        .order("created_at", { ascending: false }),
     ]);
 
     const attemptsList = attemptRows || [];
@@ -88,16 +100,10 @@ export default function Dashboard() {
           )
         : null;
 
-    setStats({
-      enrollments: enrollCount || 0,
-      attempts: attemptsList.length,
-      bestScore: best,
-    });
-
-    if (!planErr) {
-      setStudyPlans(planRows || []);
-    }
-    setPlanLoaded(true);
+    setStats({ attempts: attemptsList.length, bestScore: best });
+    if (!planErr) setStudyPlans(planRows || []);
+    if (!invErr) setInvoices(invRows || []);
+    setDataLoaded(true);
   }, [user]);
 
   useEffect(() => {
@@ -109,8 +115,13 @@ export default function Dashboard() {
     navigate("/login");
   }
 
-  // First-time student onboarding: open the Subject & 1-Hour Appointment form right after login
-  if (isStudent && planLoaded && studyPlans.length === 0 && !skipSetup) {
+  const unpaidInvoice = invoices.find((i) => i.status === "unpaid");
+  const hasPaidInvoice = invoices.some((i) => i.status === "paid");
+  const hasActivePlan = studyPlans.some((p) => p.status === "active");
+  const isPortalUnlocked = !isStudent || hasPaidInvoice || hasActivePlan;
+
+  // First-time student onboarding: open Subject & 1-Hour Appointment Builder right after login
+  if (isStudent && dataLoaded && studyPlans.length === 0 && !skipSetup) {
     return (
       <div className="max-w-5xl mx-auto px-4 pt-8 pb-12 space-y-4">
         <div className="rounded-2xl bg-navy text-cream px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -123,8 +134,8 @@ export default function Dashboard() {
               <strong>
                 {profile?.full_name || user?.email?.split("@")[0] || "Scholar"}
               </strong>
-              ! Tell us the subject(s) you want and book your 1-hour contact
-              appointments below.
+              ! Select your subject(s) and book your 1-hour contact appointments
+              below.
             </p>
           </div>
           <div className="flex items-center gap-3 shrink-0">
@@ -150,48 +161,63 @@ export default function Dashboard() {
     );
   }
 
+  const lockedDestination = unpaidInvoice
+    ? "/dashboard/invoices"
+    : studyPlans.length === 0
+    ? "/dashboard/study-plan"
+    : "/dashboard/invoices";
+
   const modules = [
     {
-      title: "Courses & Study Materials",
+      title: "Invoices & Receipts",
       description:
-        "Enroll in courses, watch recorded video lessons, and download PDF revision sheets.",
-      icon: BookOpen,
-      to: "/dashboard/courses",
-      cta: "Open Learning Hub",
-      badge: `${stats.enrollments} Enrolled`,
+        "Review your approved schedule summary, pay securely with Paystack, and print official receipts.",
+      icon: Receipt,
+      to: "/dashboard/invoices",
+      cta: unpaidInvoice ? "Pay Pending Invoice" : "View Billing & Receipts",
+      badge: unpaidInvoice
+        ? `Due: ${formatNaira(unpaidInvoice.amount_ngn)}`
+        : hasPaidInvoice
+        ? "Paid • Active"
+        : "Billing",
+      highlight: Boolean(unpaidInvoice),
+      locked: false,
     },
     {
       title: "Built-In Live Classes",
       description:
-        "Join interactive in-browser classrooms directly from your dashboard with zero external links.",
+        "Join interactive in-browser classrooms directly from your dashboard for your scheduled 1-hour sessions.",
       icon: Video,
-      to: "/dashboard/live",
-      cta: "Enter Live Classes",
-      badge: "In-Browser",
+      to: isPortalUnlocked ? "/dashboard/live" : lockedDestination,
+      cta: isPortalUnlocked ? "Enter Live Classes" : "Pay Invoice to Unlock",
+      badge: isPortalUnlocked ? "In-Browser" : "Locked",
+      locked: !isPortalUnlocked,
     },
     {
       title: "UTME & WAEC CBT Quizzes",
       description:
         "Take timed multiple-choice practice tests with instant grading and answer explanations.",
       icon: ClipboardCheck,
-      to: "/dashboard/quizzes",
-      cta: "Start CBT Practice",
-      badge: "New • Timed CBT",
-      highlight: true,
+      to: isPortalUnlocked ? "/dashboard/quizzes" : lockedDestination,
+      cta: isPortalUnlocked ? "Start CBT Practice" : "Pay Invoice to Unlock",
+      badge: isPortalUnlocked ? "Timed CBT" : "Locked",
+      highlight: isPortalUnlocked,
+      locked: !isPortalUnlocked,
     },
     {
       title: "In-App Tutor Chat",
       description:
-        "Message your tutor inside dedicated course channels for direct homework and exam feedback.",
+        "Message your tutor inside dedicated channels for direct homework and exam feedback.",
       icon: MessageSquare,
-      to: "/dashboard/chat",
-      cta: "Open Tutor Chat",
-      badge: "Direct Support",
+      to: isPortalUnlocked ? "/dashboard/chat" : lockedDestination,
+      cta: isPortalUnlocked ? "Open Tutor Chat" : "Pay Invoice to Unlock",
+      badge: isPortalUnlocked ? "Direct Support" : "Locked",
+      locked: !isPortalUnlocked,
     },
   ];
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-10">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
       {/* Top Welcome Banner */}
       <section className="rounded-3xl bg-navy text-cream p-7 sm:p-10 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="flex items-start gap-4">
@@ -208,9 +234,8 @@ export default function Dashboard() {
               {profile?.full_name || user?.email?.split("@")[0] || "Scholar"}
             </h1>
             <p className="text-sm text-cream/75 max-w-xl">
-              Manage your 1-hour subject appointments, jump into built-in live
-              classes, download PDFs, or sharpen your speed with timed CBT
-              practice.
+              Manage your 1-hour subject appointments, view invoices and
+              receipts, and access your live classrooms and CBT practice.
             </p>
           </div>
         </div>
@@ -234,15 +259,57 @@ export default function Dashboard() {
         </div>
       </section>
 
+      {/* Unpaid Invoice / Pending Approval Banner for Students */}
+      {isStudent && unpaidInvoice && (
+        <section className="rounded-3xl bg-amber-50 border-2 border-gold/60 p-6 flex flex-col md:flex-row md:items-center justify-between gap-4 shadow-sm">
+          <div className="flex items-start gap-3">
+            <div className="w-11 h-11 rounded-2xl bg-navy text-gold flex items-center justify-center shrink-0">
+              <Receipt className="w-5 h-5" />
+            </div>
+            <div>
+              <p className="text-xs uppercase tracking-widest font-bold text-amber-900">
+                Schedule Approved • Invoice Ready
+              </p>
+              <h2 className="text-lg font-bold text-navy mt-0.5">
+                {unpaidInvoice.invoice_number} —{" "}
+                {formatNaira(unpaidInvoice.amount_ngn)} Due
+              </h2>
+              <p className="text-xs sm:text-sm text-ink/75 mt-0.5">
+                Complete payment to activate your 1-hour contact appointments
+                and unlock Live Classes, CBT Quizzes, and Tutor Chat.
+              </p>
+            </div>
+          </div>
+
+          <Link
+            to="/dashboard/invoices"
+            className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors shrink-0"
+          >
+            View Invoice &amp; Pay <ArrowRight className="w-4 h-4 text-gold" />
+          </Link>
+        </section>
+      )}
+
+      {isStudent && !unpaidInvoice && !isPortalUnlocked && studyPlans.length > 0 && (
+        <section className="rounded-2xl bg-cream border border-navy/15 px-5 py-4 flex items-center gap-3 text-sm text-navy">
+          <Clock className="w-5 h-5 text-gold shrink-0" />
+          <p>
+            <strong>Schedule Under Review:</strong> Your subjects and 1-hour
+            appointments have been submitted. Once approved, your invoice will
+            appear here so you can pay and unlock full portal access.
+          </p>
+        </section>
+      )}
+
       {/* Quick Progress Strip */}
       <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
         <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
-              {isStudent ? "Selected Subjects" : "Enrolled Courses"}
+              Selected Subjects
             </p>
             <p className="text-2xl font-bold text-navy mt-1">
-              {isStudent ? studyPlans.length : stats.enrollments}
+              {studyPlans.length}
             </p>
           </div>
           <BookOpen className="w-7 h-7 text-gold" />
@@ -287,7 +354,7 @@ export default function Dashboard() {
                 </h2>
                 <p className="text-xs sm:text-sm text-ink/70">
                   {studyPlans.length > 0
-                    ? "Your personalized weekly/monthly contact schedule (1 hour per course session)."
+                    ? "Your enrolled tutoring subjects and weekly/monthly 1-hour slots."
                     : "You haven't selected your subjects or contact appointments yet."}
                 </p>
               </div>
@@ -306,61 +373,61 @@ export default function Dashboard() {
 
           {studyPlans.length > 0 && (
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {studyPlans.map((plan) => (
-                <div
-                  key={plan.id}
-                  className="p-4 rounded-2xl bg-cream border border-navy/10 space-y-2.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <p className="font-bold text-navy text-sm">
-                        {plan.subject_name}
-                      </p>
-                      <p className="text-xs text-ink/70">
-                        {plan.contacts_count}{" "}
-                        {plan.contacts_count === 1 ? "contact" : "contacts"} /{" "}
-                        {plan.frequency_type === "weekly" ? "week" : "month"} •
-                        1 hr
-                      </p>
-                    </div>
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                        plan.status === "confirmed"
-                          ? "bg-emerald-100 text-emerald-800"
-                          : "bg-amber-100 text-amber-800"
-                      }`}
-                    >
-                      {plan.status === "confirmed" ? "Confirmed" : "Pending"}
-                    </span>
-                  </div>
-
-                  <div className="space-y-1.5 pt-1">
-                    {(plan.course_appointments || []).map((appt) => (
-                      <div
-                        key={appt.id}
-                        className="flex items-center justify-between text-xs bg-white px-3 py-1.5 rounded-lg border border-navy/10"
-                      >
-                        <span className="font-semibold text-navy">
-                          {appt.frequency_type === "weekly"
-                            ? appt.day_of_week
-                            : appt.appointment_date}
-                        </span>
-                        <span className="inline-flex items-center gap-1 font-mono text-[11px] text-gold font-bold">
-                          <Clock className="w-3 h-3" />
-                          {format12Hour(appt.start_time)}–
-                          {format12Hour(appt.end_time)}
-                        </span>
+              {studyPlans.map((plan) => {
+                const badge =
+                  PLAN_BADGES[plan.status] || PLAN_BADGES.pending;
+                return (
+                  <div
+                    key={plan.id}
+                    className="p-4 rounded-2xl bg-cream border border-navy/10 space-y-2.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <p className="font-bold text-navy text-sm">
+                          {plan.subject_name}
+                        </p>
+                        <p className="text-xs text-ink/70">
+                          {plan.contacts_count}{" "}
+                          {plan.contacts_count === 1 ? "contact" : "contacts"} /{" "}
+                          {plan.frequency_type === "weekly" ? "week" : "month"}{" "}
+                          • 1 hr
+                        </p>
                       </div>
-                    ))}
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${badge.cls}`}
+                      >
+                        {badge.label}
+                      </span>
+                    </div>
+
+                    <div className="space-y-1.5 pt-1">
+                      {(plan.course_appointments || []).map((appt) => (
+                        <div
+                          key={appt.id}
+                          className="flex items-center justify-between text-xs bg-white px-3 py-1.5 rounded-lg border border-navy/10"
+                        >
+                          <span className="font-semibold text-navy">
+                            {appt.frequency_type === "weekly"
+                              ? appt.day_of_week
+                              : appt.appointment_date}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-mono text-[11px] text-gold font-bold">
+                            <Clock className="w-3 h-3" />
+                            {format12Hour(appt.start_time)}–
+                            {format12Hour(appt.end_time)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
       )}
 
-      {/* Core LMS Module Cards */}
+      {/* Core Portal Module Cards */}
       <section className="grid md:grid-cols-2 gap-6">
         {modules.map((mod) => {
           const Icon = mod.icon;
@@ -369,23 +436,34 @@ export default function Dashboard() {
               key={mod.title}
               to={mod.to}
               className={`group p-7 rounded-3xl border transition-all flex flex-col justify-between space-y-5 ${
-                mod.highlight
+                mod.locked
+                  ? "bg-white/75 border-navy/10 opacity-85 hover:border-amber-300"
+                  : mod.highlight
                   ? "bg-cream border-gold/60 shadow-md hover:shadow-lg"
                   : "bg-white border-navy/10 shadow-sm hover:border-gold/50"
               }`}
             >
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="w-12 h-12 rounded-2xl bg-navy text-gold flex items-center justify-center">
+                  <div
+                    className={`w-12 h-12 rounded-2xl flex items-center justify-center ${
+                      mod.locked
+                        ? "bg-navy/10 text-navy/50"
+                        : "bg-navy text-gold"
+                    }`}
+                  >
                     <Icon className="w-6 h-6" />
                   </div>
                   <span
-                    className={`px-3 py-1 rounded-full text-xs font-bold ${
-                      mod.highlight
+                    className={`inline-flex items-center gap-1 px-3 py-1 rounded-full text-xs font-bold ${
+                      mod.locked
+                        ? "bg-amber-50 text-amber-900 border border-amber-200"
+                        : mod.highlight
                         ? "bg-gold text-navy"
                         : "bg-navy/5 text-navy/75"
                     }`}
                   >
+                    {mod.locked && <Lock className="w-3 h-3" />}
                     {mod.badge}
                   </span>
                 </div>

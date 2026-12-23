@@ -1,0 +1,301 @@
+function escapeHtml(str = "") {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function formatNaira(amount) {
+  return `₦${Number(amount || 0).toLocaleString("en-NG")}`;
+}
+
+function format12Hour(timeStr = "") {
+  if (!timeStr) return "";
+  const [hRaw, m] = timeStr.slice(0, 5).split(":").map(Number);
+  const period = hRaw >= 12 ? "PM" : "AM";
+  const h12 = hRaw % 12 === 0 ? 12 : hRaw % 12;
+  return `${h12}:${String(m).padStart(2, "0")} ${period}`;
+}
+
+export default async function handler(req, res) {
+  if (req.method !== "POST") {
+    return res.status(405).json({ error: "Method not allowed" });
+  }
+
+  const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
+  const supabaseAnonKey =
+    process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
+  const resendApiKey = process.env.RESEND_API_KEY;
+
+  if (!supabaseUrl || !supabaseAnonKey || !serviceRoleKey) {
+    return res
+      .status(500)
+      .json({ error: "Server Supabase environment variables are missing." });
+  }
+
+  const authHeader = req.headers.authorization || "";
+  const token = authHeader.replace(/^Bearer\s+/i, "").trim();
+  if (!token) {
+    return res.status(401).json({ error: "Missing authorization token." });
+  }
+
+  try {
+    // 1. Verify caller JWT
+    const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
+      headers: {
+        apikey: supabaseAnonKey,
+        Authorization: `Bearer ${token}`,
+      },
+    });
+    if (!userRes.ok) {
+      return res.status(401).json({ error: "Invalid user session." });
+    }
+    const user = await userRes.json();
+
+    const { reference } = req.body || {};
+    if (!reference) {
+      return res.status(400).json({ error: "Payment reference is required." });
+    }
+
+    // 2. Load matching invoice
+    const invRes = await fetch(
+      `${supabaseUrl}/rest/v1/invoices?paystack_reference=eq.${encodeURIComponent(reference)}&limit=1`,
+      {
+        headers: {
+          apikey: serviceRoleKey,
+          Authorization: `Bearer ${serviceRoleKey}`,
+        },
+      }
+    );
+    const invRows = await invRes.json();
+    const invoice = invRows?.[0];
+
+    if (!invoice) {
+      return res.status(404).json({ error: "Invoice for this reference was not found." });
+    }
+
+    if (invoice.student_id !== user.id) {
+      // Allow admins to verify too
+      const profRes = await fetch(
+        `${supabaseUrl}/rest/v1/profiles?id=eq.${user.id}&select=role&limit=1`,
+        {
+          headers: {
+            apikey: serviceRoleKey,
+            Authorization: `Bearer ${serviceRoleKey}`,
+          },
+        }
+      );
+      const profs = await profRes.json();
+      if (!["admin", "super_admin"].includes(profs?.[0]?.role)) {
+        return res.status(403).json({ error: "Unauthorized invoice verification." });
+      }
+    }
+
+    // Idempotency: if already paid, just return the receipt
+    if (invoice.status === "paid") {
+      return res.status(200).json({ ok: true, alreadyPaid: true, invoice });
+    }
+
+    // 3. Verify payment (Test Bypass OR Live Paystack)
+    let paymentChannel = "paystack";
+    const isTestRef = String(reference).startsWith("TEST-ET-");
+
+    if (isTestRef) {
+      const bypassAllowed =
+        !paystackSecret || process.env.ALLOW_TEST_PAYMENT_BYPASS === "true";
+      if (!bypassAllowed) {
+        return res
+          .status(403)
+          .json({ error: "Test bypass is disabled when live Paystack is active." });
+      }
+      paymentChannel = "test_bypass";
+    } else {
+      if (!paystackSecret) {
+        return res.status(500).json({ error: "PAYSTACK_SECRET_KEY is not configured." });
+      }
+
+      const verifyRes = await fetch(
+        `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+        {
+          headers: {
+            Authorization: `Bearer ${paystackSecret}`,
+          },
+        }
+      );
+      const verifyData = await verifyRes.json();
+      const expectedKobo = Math.round(Number(invoice.amount_ngn) * 100);
+
+      if (
+        !verifyRes.ok ||
+        !verifyData.status ||
+        verifyData.data?.status !== "success" ||
+        Number(verifyData.data?.amount) < expectedKobo
+      ) {
+        return res.status(400).json({
+          error:
+            verifyData.message ||
+            "Paystack payment could not be verified as successful.",
+        });
+      }
+
+      paymentChannel = verifyData.data.channel || "paystack";
+    }
+
+    // 4. Mark invoice PAID + generate Official Receipt Number
+    const nowIso = new Date().toISOString();
+    const receiptNumber =
+      invoice.receipt_number ||
+      `RCP-${invoice.invoice_number.replace(/^INV-/, "")}`;
+
+    const updateInvRes = await fetch(
+      `${supabaseUrl}/rest/v1/invoices?id=eq.${encodeURIComponent(invoice.id)}`,
+      {
+        method: "PATCH",
+        headers: {
+          apikey: serviceRoleKey,
+          Authorization: `Bearer ${serviceRoleKey}`,
+          "Content-Type": "application/json",
+          Prefer: "return=representation",
+        },
+        body: JSON.stringify({
+          status: "paid",
+          receipt_number: receiptNumber,
+          payment_channel: paymentChannel,
+          paid_at: nowIso,
+          updated_at: nowIso,
+        }),
+      }
+    );
+
+    if (!updateInvRes.ok) {
+      const errTxt = await updateInvRes.text();
+      return res
+        .status(500)
+        .json({ error: `Could not mark invoice paid: ${errTxt}` });
+    }
+
+    const updatedRows = await updateInvRes.json();
+    const paidInvoice = updatedRows?.[0] || {
+      ...invoice,
+      status: "paid",
+      receipt_number: receiptNumber,
+      payment_channel: paymentChannel,
+      paid_at: nowIso,
+    };
+
+    // 5. Activate the student's approved course plans (unlocks portal)
+    await fetch(
+      `${supabaseUrl}/rest/v1/student_course_plans?student_id=eq.${invoice.student_id}&status=in.(pending,invoiced,confirmed)`,
+      {
+        method: "PATCH",
+        headers: {
+          apikey: serviceRoleKey,
+          Authorization: `Bearer ${serviceRoleKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          status: "active",
+          updated_at: nowIso,
+        }),
+      }
+    );
+
+    // 6. Send branded Official Payment Receipt via Resend
+    let emailSent = false;
+    if (resendApiKey && paidInvoice.student_email) {
+      try {
+        const itemsHtml = (paidInvoice.items || [])
+          .map((item) => {
+            const slots = (item.appointments || [])
+              .map((a) => {
+                const when =
+                  a.frequency_type === "weekly"
+                    ? `Every ${escapeHtml(a.day_of_week)}`
+                    : escapeHtml(a.appointment_date);
+                return `${when} (${format12Hour(a.start_time)} – ${format12Hour(a.end_time)})`;
+              })
+              .join("<br/>");
+
+            return `
+              <tr>
+                <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;">
+                  ${escapeHtml(item.subject_name)}
+                  <div style="font-size:12px;font-weight:400;color:#475569;margin-top:4px;">${slots}</div>
+                </td>
+                <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;color:#334155;">
+                  ${item.monthly_hours} hrs/mo
+                </td>
+              </tr>
+            `;
+          })
+          .join("");
+
+        const origin =
+          req.headers.origin ||
+          (req.headers.host
+            ? `https://${req.headers.host}`
+            : "https://www.efficientscholars.com");
+
+        const html = `
+          <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+            <div style="background:#0f172a;color:#f8fafc;padding:24px 28px;">
+              <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#d4af37;font-weight:700;">Efficient Tutors • Official Payment Receipt</p>
+              <h1 style="margin:8px 0 0;font-size:22px;">Receipt ${escapeHtml(receiptNumber)}</h1>
+            </div>
+            <div style="padding:24px 28px;color:#1e293b;font-size:14px;line-height:1.6;">
+              <p>Hello <strong>${escapeHtml(paidInvoice.student_name || "Scholar")}</strong>,</p>
+              <p>Thank you! Your payment has been confirmed and your <strong>Efficient Tutors</strong> student portal (Live Classes, CBT Quizzes, and Tutor Chat) is now fully unlocked.</p>
+
+              <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:16px;margin:18px 0;">
+                <p style="margin:0 0 4px;font-size:13px;color:#065f46;"><strong>Status:</strong> PAID${paymentChannel === "test_bypass" ? " (Test Mode)" : ""}</p>
+                <p style="margin:0 0 4px;font-size:13px;color:#065f46;"><strong>Invoice No:</strong> ${escapeHtml(paidInvoice.invoice_number)}</p>
+                <p style="margin:0 0 4px;font-size:13px;color:#065f46;"><strong>Reference:</strong> ${escapeHtml(reference)}</p>
+                <p style="margin:8px 0 0;font-size:20px;font-weight:700;color:#064e3b;">Amount Paid: ${formatNaira(paidInvoice.amount_ngn)}</p>
+              </div>
+
+              <table style="width:100%;border-collapse:collapse;margin:18px 0;font-size:13px;">
+                <thead>
+                  <tr style="background:#f8fafc;">
+                    <th style="text-align:left;padding:10px 12px;border-bottom:2px solid #cbd5e1;color:#0f172a;">Activated Subject &amp; 1-Hour Slots</th>
+                    <th style="text-align:right;padding:10px 12px;border-bottom:2px solid #cbd5e1;color:#0f172a;">Hours</th>
+                  </tr>
+                </thead>
+                <tbody>${itemsHtml}</tbody>
+              </table>
+
+              <div style="text-align:center;margin:26px 0 10px;">
+                <a href="${origin}/dashboard" style="display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;font-weight:700;padding:13px 26px;border-radius:10px;">
+                  Enter Your Unlocked Dashboard
+                </a>
+              </div>
+            </div>
+          </div>
+        `;
+
+        const mailRes = await fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${resendApiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: "Efficient Tutors <noreply@efficientscholars.com>",
+            to: [paidInvoice.student_email],
+            subject: `Payment Receipt ${receiptNumber} — Portal Unlocked!`,
+            html,
+          }),
+        });
+        emailSent = mailRes.ok;
+      } catch {
+        emailSent = false;
+      }
+    }
+
+    return res.status(200).json({ ok: true, invoice: paidInvoice, emailSent });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || "Unexpected error." });
+  }
+}

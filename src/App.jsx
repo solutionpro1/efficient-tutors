@@ -5,6 +5,7 @@ import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
 import StudyAssistant from "./components/StudyAssistant";
 import ProtectedRoute from "./components/ProtectedRoute";
+import PaidRoute from "./components/PaidRoute";
 import Home from "./pages/Home";
 import About from "./pages/About";
 import Services from "./pages/Services";
@@ -18,7 +19,7 @@ import Signup from "./pages/Signup";
 import ResetPassword from "./pages/ResetPassword";
 import Dashboard from "./pages/dashboard/Dashboard";
 import StudyPlanSetup from "./pages/dashboard/StudyPlanSetup";
-import Courses from "./pages/dashboard/Courses";
+import Invoices from "./pages/dashboard/Invoices";
 import Quizzes from "./pages/dashboard/Quizzes";
 import SuperAdmin from "./pages/dashboard/SuperAdmin";
 import LiveClasses from "./pages/dashboard/LiveClasses";
@@ -63,18 +64,22 @@ export default function App() {
                 }
               />
               <Route
-                path="/dashboard/courses"
+                path="/dashboard/invoices"
                 element={
                   <ProtectedRoute>
-                    <Courses />
+                    <Invoices />
                   </ProtectedRoute>
                 }
               />
+
+              {/* Payment-Gated Learning Routes */}
               <Route
                 path="/dashboard/quizzes"
                 element={
                   <ProtectedRoute>
-                    <Quizzes />
+                    <PaidRoute>
+                      <Quizzes />
+                    </PaidRoute>
                   </ProtectedRoute>
                 }
               />
@@ -82,7 +87,9 @@ export default function App() {
                 path="/dashboard/live"
                 element={
                   <ProtectedRoute>
-                    <LiveClasses />
+                    <PaidRoute>
+                      <LiveClasses />
+                    </PaidRoute>
                   </ProtectedRoute>
                 }
               />
@@ -90,10 +97,14 @@ export default function App() {
                 path="/dashboard/chat"
                 element={
                   <ProtectedRoute>
-                    <Chat />
+                    <PaidRoute>
+                      <Chat />
+                    </PaidRoute>
                   </ProtectedRoute>
                 }
               />
+
+              {/* Admin Route */}
               <Route
                 path="/dashboard/admin"
                 element={
