@@ -29,7 +29,8 @@ function escapeHtml(str = "") {
 export default function ReceiptModal({ receipt, onClose }) {
   if (!receipt) return null;
 
-  const receiptNo = receipt.receipt_number || receipt.invoice_number || "RECEIPT";
+  const receiptNo =
+    receipt.receipt_number || receipt.invoice_number || "RECEIPT";
   const paidDateText = receipt.paid_at
     ? new Date(receipt.paid_at).toLocaleString()
     : "Confirmed";
@@ -72,7 +73,6 @@ export default function ReceiptModal({ receipt, onClose }) {
     let y = 46;
     const colWidth = (contentWidth - 6) / 2;
 
-    // Left: Billed To
     doc.setFillColor(248, 250, 252);
     doc.setDrawColor(226, 232, 240);
     doc.roundedRect(margin, y, colWidth, 28, 3, 3, "FD");
@@ -95,7 +95,6 @@ export default function ReceiptModal({ receipt, onClose }) {
       y + 21
     );
 
-    // Right: Payment Confirmation
     const rightX = margin + colWidth + 6;
     doc.setFillColor(236, 253, 245);
     doc.setDrawColor(167, 243, 208);
@@ -134,7 +133,6 @@ export default function ReceiptModal({ receipt, onClose }) {
 
     y += 14;
 
-    // Table Rows
     (receipt.items || []).forEach((item) => {
       if (y > 250) {
         doc.addPage();
@@ -162,7 +160,6 @@ export default function ReceiptModal({ receipt, onClose }) {
 
       y += 5;
 
-      // Appointment slots under each subject
       doc.setFont("helvetica", "normal");
       doc.setFontSize(8.5);
       doc.setTextColor(100, 116, 139);
@@ -180,7 +177,6 @@ export default function ReceiptModal({ receipt, onClose }) {
         y += 4.5;
       });
 
-      // Row divider
       doc.setDrawColor(226, 232, 240);
       doc.line(margin, y + 1.5, pageWidth - margin, y + 1.5);
       y += 6.5;
@@ -191,7 +187,6 @@ export default function ReceiptModal({ receipt, onClose }) {
       y = 24;
     }
 
-    // Total Summary Box
     y += 3;
     doc.setFillColor(15, 23, 42);
     doc.roundedRect(margin, y, contentWidth, 22, 3, 3, "F");
@@ -200,7 +195,7 @@ export default function ReceiptModal({ receipt, onClose }) {
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9);
     doc.text(
-      `Total Hours: ${receipt.total_hours} hrs/month @ ${formatNgnPdf(receipt.hourly_rate_ngn)}/hr`,
+      `Total Hours: ${receipt.total_hours || 0} hrs/month @ ${formatNgnPdf(receipt.hourly_rate_ngn)}/hr`,
       margin + 5,
       y + 13
     );
@@ -227,10 +222,8 @@ export default function ReceiptModal({ receipt, onClose }) {
         contentWidth
       );
       doc.text(wrappedNote, margin, y);
-      y += wrappedNote.length * 4.5 + 6;
     }
 
-    // Footer
     doc.setTextColor(148, 163, 184);
     doc.setFontSize(8);
     doc.text(
@@ -244,7 +237,7 @@ export default function ReceiptModal({ receipt, onClose }) {
     doc.save(safeFileName);
   }
 
-  function handlePrintStandalone() {
+  function handlePrintSamePage() {
     const rowsHtml = (receipt.items || [])
       .map((item) => {
         const slots = (item.appointments || [])
@@ -259,14 +252,14 @@ export default function ReceiptModal({ receipt, onClose }) {
 
         return `
           <tr>
-            <td style="padding:12px 8px;border-bottom:1px solid #e2e8f0;">
+            <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;">
               <div style="font-weight:700;color:#0f172a;">${escapeHtml(item.subject_name)}</div>
               <div style="font-size:12px;color:#475569;margin-top:4px;">${slots}</div>
             </td>
-            <td style="padding:12px 8px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#334155;">
+            <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#334155;">
               ${item.contacts_count} / ${item.frequency_type === "weekly" ? "week" : "month"}
             </td>
-            <td style="padding:12px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;">
+            <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;">
               ${item.monthly_hours} hrs
             </td>
           </tr>
@@ -274,94 +267,104 @@ export default function ReceiptModal({ receipt, onClose }) {
       })
       .join("");
 
-    const printHtml = `<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Receipt ${escapeHtml(receiptNo)} — ${escapeHtml(SITE.brandName)}</title>
-    <style>
-      body { font-family: Arial, sans-serif; margin: 0; padding: 24px; background: #f8fafc; color: #0f172a; }
-      .card { max-width: 720px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 16px; overflow: hidden; }
-      .header { background: #0f172a; color: #fff; padding: 24px 28px; }
-      .brand { font-size: 11px; letter-spacing: 2px; text-transform: uppercase; color: #d4af37; font-weight: 700; margin: 0; }
-      .title { font-size: 24px; margin: 8px 0 4px; }
-      .sub { font-size: 12px; color: #cbd5e1; margin: 0; }
-      .body { padding: 24px 28px; }
-      .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-bottom: 22px; }
-      .box { padding: 14px; border-radius: 12px; border: 1px solid #e2e8f0; background: #f8fafc; font-size: 13px; }
-      .box-paid { background: #ecfdf5; border-color: #a7f3d0; color: #065f46; }
-      table { width: 100%; border-collapse: collapse; margin-bottom: 20px; }
-      th { text-align: left; font-size: 11px; text-transform: uppercase; color: #64748b; padding: 10px 8px; border-bottom: 2px solid #cbd5e1; }
-      .total-bar { display: flex; justify-content: space-between; align-items: center; padding-top: 16px; border-top: 2px solid #0f172a; }
-      .actions { max-width: 720px; margin: 0 auto 14px; text-align: right; }
-      .btn { background: #0f172a; color: #fff; border: none; padding: 10px 18px; border-radius: 8px; font-weight: 700; cursor: pointer; }
-      @media print { body { background: #fff; padding: 0; } .card { border: none; border-radius: 0; } .actions { display: none; } }
-    </style>
-  </head>
-  <body>
-    <div class="actions">
-      <button class="btn" onclick="window.print()">Print / Save as PDF</button>
-    </div>
-    <div class="card">
-      <div class="header">
-        <p class="brand">${escapeHtml(SITE.brandName)} • Official Payment Receipt</p>
-        <h1 class="title">${escapeHtml(receiptNo)}</h1>
-        <p class="sub">Paid on ${escapeHtml(paidDateText)}</p>
-      </div>
-      <div class="body">
-        <div class="grid">
-          <div class="box">
-            <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;margin-bottom:6px;">Billed To</div>
-            <div style="font-weight:700;">${escapeHtml(receipt.student_name || "Student")}</div>
-            <div style="font-size:12px;color:#475569;">${escapeHtml(receipt.student_email || "—")}</div>
-          </div>
-          <div class="box box-paid">
-            <div style="font-size:11px;font-weight:700;text-transform:uppercase;margin-bottom:6px;">Payment Confirmation</div>
-            <div><strong>Status:</strong> ${escapeHtml(channelLabel)}</div>
-            <div><strong>Invoice:</strong> ${escapeHtml(receipt.invoice_number || "—")}</div>
-            <div style="font-family:monospace;font-size:11px;"><strong>Ref:</strong> ${escapeHtml(receipt.paystack_reference || "—")}</div>
-          </div>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Subject &amp; 1-Hour Slots</th>
-              <th>Frequency</th>
-              <th style="text-align:right;">Monthly Hours</th>
-            </tr>
-          </thead>
-          <tbody>${rowsHtml}</tbody>
-        </table>
-        <div class="total-bar">
-          <div style="font-size:13px;color:#475569;">
-            Total: <strong>${receipt.total_hours} hrs/month</strong> @ ${formatNairaHtml(receipt.hourly_rate_ngn)}/hr
-          </div>
-          <div style="text-align:right;">
-            <div style="font-size:11px;font-weight:700;color:#64748b;text-transform:uppercase;">Total Paid</div>
-            <div style="font-size:24px;font-weight:700;color:#0f172a;">${formatNairaHtml(receipt.amount_ngn)}</div>
-          </div>
-        </div>
-      </div>
-    </div>
-    <script>
-      window.addEventListener("load", function () {
-        setTimeout(function () { window.focus(); window.print(); }, 250);
-      });
-    </script>
-  </body>
-</html>`;
-
-    const printWin = window.open("", "_blank");
-    if (printWin) {
-      printWin.document.open();
-      printWin.document.write(printHtml);
-      printWin.document.close();
-      return;
+    const styleId = "et-receipt-print-style";
+    if (!document.getElementById(styleId)) {
+      const styleEl = document.createElement("style");
+      styleEl.id = styleId;
+      styleEl.textContent = `
+        @media screen {
+          #et-receipt-print-root { display: none !important; }
+        }
+        @media print {
+          body {
+            margin: 0 !important;
+            background: #ffffff !important;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
+          }
+          body > *:not(#et-receipt-print-root) {
+            display: none !important;
+          }
+          #et-receipt-print-root {
+            display: block !important;
+            width: 100% !important;
+            padding: 16px !important;
+            box-sizing: border-box !important;
+            font-family: Arial, sans-serif !important;
+            color: #0f172a !important;
+          }
+        }
+      `;
+      document.head.appendChild(styleEl);
     }
 
-    // Fallback if browser blocks popups: download the PDF directly
-    handleDownloadPdf();
+    const oldRoot = document.getElementById("et-receipt-print-root");
+    if (oldRoot) oldRoot.remove();
+
+    const printRoot = document.createElement("div");
+    printRoot.id = "et-receipt-print-root";
+    printRoot.innerHTML = `
+      <div style="max-width:720px;margin:0 auto;border:1px solid #cbd5e1;border-radius:14px;overflow:hidden;">
+        <div style="background:#0f172a;color:#ffffff;padding:22px 26px;">
+          <div style="font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#d4af37;font-weight:700;">
+            ${escapeHtml(SITE.brandName)} • Official Payment Receipt
+          </div>
+          <div style="font-size:24px;font-weight:700;margin-top:6px;">
+            ${escapeHtml(receiptNo)}
+          </div>
+          <div style="font-size:12px;color:#cbd5e1;margin-top:4px;">
+            Paid on ${escapeHtml(paidDateText)}
+          </div>
+        </div>
+        <div style="padding:22px 26px;">
+          <div style="display:flex;gap:14px;margin-bottom:20px;">
+            <div style="flex:1;padding:12px;border-radius:10px;border:1px solid #e2e8f0;background:#f8fafc;font-size:13px;">
+              <div style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;margin-bottom:4px;">Billed To</div>
+              <div style="font-weight:700;">${escapeHtml(receipt.student_name || "Student")}</div>
+              <div style="font-size:12px;color:#475569;">${escapeHtml(receipt.student_email || "—")}</div>
+            </div>
+            <div style="flex:1;padding:12px;border-radius:10px;border:1px solid #a7f3d0;background:#ecfdf5;color:#065f46;font-size:12px;">
+              <div style="font-size:10px;font-weight:700;text-transform:uppercase;margin-bottom:4px;">Payment Confirmation</div>
+              <div><strong>Status:</strong> ${escapeHtml(channelLabel)}</div>
+              <div><strong>Invoice:</strong> ${escapeHtml(receipt.invoice_number || "—")}</div>
+              <div style="font-family:monospace;font-size:11px;"><strong>Ref:</strong> ${escapeHtml(receipt.paystack_reference || "—")}</div>
+            </div>
+          </div>
+
+          <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
+            <thead>
+              <tr>
+                <th style="text-align:left;font-size:11px;text-transform:uppercase;color:#64748b;padding:8px;border-bottom:2px solid #cbd5e1;">Subject &amp; 1-Hour Slots</th>
+                <th style="text-align:left;font-size:11px;text-transform:uppercase;color:#64748b;padding:8px;border-bottom:2px solid #cbd5e1;">Frequency</th>
+                <th style="text-align:right;font-size:11px;text-transform:uppercase;color:#64748b;padding:8px;border-bottom:2px solid #cbd5e1;">Monthly Hours</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+
+          <div style="display:flex;justify-content:space-between;align-items:center;padding-top:14px;border-top:2px solid #0f172a;">
+            <div style="font-size:13px;color:#475569;">
+              Total: <strong>${receipt.total_hours || 0} hrs/month</strong> @ ${formatNairaHtml(receipt.hourly_rate_ngn)}/hr
+            </div>
+            <div style="text-align:right;">
+              <div style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">Total Paid</div>
+              <div style="font-size:22px;font-weight:700;color:#0f172a;">${formatNairaHtml(receipt.amount_ngn)}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(printRoot);
+
+    const cleanup = () => {
+      printRoot.remove();
+      window.removeEventListener("afterprint", cleanup);
+    };
+    window.addEventListener("afterprint", cleanup);
+
+    // Synchronous call preserves mobile tap gesture
+    window.print();
+    setTimeout(cleanup, 4000);
   }
 
   return (
@@ -405,7 +408,7 @@ export default function ReceiptModal({ receipt, onClose }) {
 
           <button
             type="button"
-            onClick={handlePrintStandalone}
+            onClick={handlePrintSamePage}
             className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl border border-navy/20 bg-white text-navy text-xs sm:text-sm font-bold hover:border-gold transition-colors"
           >
             <Printer className="w-4 h-4 text-gold" /> Print Receipt
@@ -493,7 +496,7 @@ export default function ReceiptModal({ receipt, onClose }) {
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-navy/10">
             <p className="text-xs text-ink/70">
-              Total: <strong>{receipt.total_hours} hrs/month</strong> @{" "}
+              Total: <strong>{receipt.total_hours || 0} hrs/month</strong> @{" "}
               {formatNairaHtml(receipt.hourly_rate_ngn)}/hr
             </p>
             <div className="sm:text-right">
