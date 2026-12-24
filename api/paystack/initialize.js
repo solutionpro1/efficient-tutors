@@ -1,3 +1,10 @@
+function adminHeaders(secretKey, extra = {}) {
+  const base = secretKey.startsWith("sb_")
+    ? { apikey: secretKey }
+    : { apikey: secretKey, Authorization: `Bearer ${secretKey}` };
+  return { ...base, ...extra };
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -5,11 +12,14 @@ export default async function handler(req, res) {
 
   const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const supabaseAnonKey =
-    process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+  const secretKey =
+    process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
   const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
 
-  if (!supabaseUrl || !supabaseAnonKey || !serviceRoleKey) {
+  if (!supabaseUrl || !secretKey) {
     return res
       .status(500)
       .json({ error: "Server Supabase environment variables are missing." });
@@ -22,10 +32,13 @@ export default async function handler(req, res) {
   }
 
   try {
+    const body =
+      typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
+
     // 1. Verify student JWT
     const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
       headers: {
-        apikey: supabaseAnonKey,
+        apikey: supabaseAnonKey || secretKey,
         Authorization: `Bearer ${token}`,
       },
     });
@@ -34,7 +47,7 @@ export default async function handler(req, res) {
     }
     const user = await userRes.json();
 
-    const { invoiceId } = req.body || {};
+    const { invoiceId } = body;
     if (!invoiceId) {
       return res.status(400).json({ error: "invoiceId is required." });
     }
@@ -42,12 +55,7 @@ export default async function handler(req, res) {
     // 2. Fetch invoice and verify ownership
     const invRes = await fetch(
       `${supabaseUrl}/rest/v1/invoices?id=eq.${encodeURIComponent(invoiceId)}&limit=1`,
-      {
-        headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
-        },
-      }
+      { headers: adminHeaders(secretKey) }
     );
     const invRows = await invRes.json();
     const invoice = invRows?.[0];
@@ -56,26 +64,26 @@ export default async function handler(req, res) {
       return res.status(404).json({ error: "Invoice not found." });
     }
     if (invoice.student_id !== user.id) {
-      return res.status(403).json({ error: "You cannot pay another student's invoice." });
+      return res
+        .status(403)
+        .json({ error: "You cannot pay another student's invoice." });
     }
     if (invoice.status === "paid") {
-      return res.status(400).json({ error: "This invoice has already been paid." });
+      return res
+        .status(400)
+        .json({ error: "This invoice has already been paid." });
     }
 
     const shortId = invoice.id.replace(/-/g, "").slice(0, 6).toUpperCase();
     const isTestBypass = !paystackSecret;
     const reference = `${isTestBypass ? "TEST-ET" : "ET"}-${Date.now()}-${shortId}`;
 
-    // 3. Save reference on the invoice
+    // 3. Attach reference to invoice
     const patchRes = await fetch(
       `${supabaseUrl}/rest/v1/invoices?id=eq.${encodeURIComponent(invoice.id)}`,
       {
         method: "PATCH",
-        headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
-          "Content-Type": "application/json",
-        },
+        headers: adminHeaders(secretKey, { "Content-Type": "application/json" }),
         body: JSON.stringify({
           paystack_reference: reference,
           updated_at: new Date().toISOString(),
@@ -85,10 +93,12 @@ export default async function handler(req, res) {
 
     if (!patchRes.ok) {
       const txt = await patchRes.text();
-      return res.status(500).json({ error: `Could not attach reference: ${txt}` });
+      return res
+        .status(500)
+        .json({ error: `Could not attach reference: ${txt}` });
     }
 
-    // 4. Bypass mode while waiting for Kazeem's Paystack keys
+    // 4. Test Bypass Mode while waiting for Kazeem's Paystack key
     if (isTestBypass) {
       return res.status(200).json({
         mode: "test_bypass",
@@ -98,7 +108,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // 5. Real Paystack Initialization
+    // 5. Live Paystack Initialization
     const origin =
       req.headers.origin ||
       (req.headers.host
@@ -113,7 +123,7 @@ export default async function handler(req, res) {
       },
       body: JSON.stringify({
         email: invoice.student_email || user.email,
-        amount: Math.round(Number(invoice.amount_ngn) * 100), // Paystack expects kobo
+        amount: Math.round(Number(invoice.amount_ngn) * 100), // kobo
         currency: "NGN",
         reference,
         callback_url: `${origin}/dashboard/invoices?reference=${encodeURIComponent(reference)}`,

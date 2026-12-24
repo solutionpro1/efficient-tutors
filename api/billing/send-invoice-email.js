@@ -18,6 +18,13 @@ function format12Hour(timeStr = "") {
   return `${h12}:${String(m).padStart(2, "0")} ${period}`;
 }
 
+function adminHeaders(secretKey, extra = {}) {
+  const base = secretKey.startsWith("sb_")
+    ? { apikey: secretKey }
+    : { apikey: secretKey, Authorization: `Bearer ${secretKey}` };
+  return { ...base, ...extra };
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -25,11 +32,14 @@ export default async function handler(req, res) {
 
   const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const supabaseAnonKey =
-    process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+  const secretKey =
+    process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
   const resendApiKey = process.env.RESEND_API_KEY;
 
-  if (!supabaseUrl || !supabaseAnonKey || !serviceRoleKey) {
+  if (!supabaseUrl || !secretKey) {
     return res
       .status(500)
       .json({ error: "Server Supabase environment variables are missing." });
@@ -42,10 +52,13 @@ export default async function handler(req, res) {
   }
 
   try {
+    const body =
+      typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
+
     // 1. Verify caller is an admin / super_admin
     const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
       headers: {
-        apikey: supabaseAnonKey,
+        apikey: supabaseAnonKey || secretKey,
         Authorization: `Bearer ${token}`,
       },
     });
@@ -56,12 +69,7 @@ export default async function handler(req, res) {
 
     const profRes = await fetch(
       `${supabaseUrl}/rest/v1/profiles?id=eq.${caller.id}&select=role&limit=1`,
-      {
-        headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
-        },
-      }
+      { headers: adminHeaders(secretKey) }
     );
     const profiles = await profRes.json();
     if (!["admin", "super_admin"].includes(profiles?.[0]?.role)) {
@@ -69,19 +77,14 @@ export default async function handler(req, res) {
     }
 
     // 2. Load invoice
-    const { invoiceId } = req.body || {};
+    const { invoiceId } = body;
     if (!invoiceId) {
       return res.status(400).json({ error: "invoiceId is required." });
     }
 
     const invRes = await fetch(
       `${supabaseUrl}/rest/v1/invoices?id=eq.${encodeURIComponent(invoiceId)}&limit=1`,
-      {
-        headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
-        },
-      }
+      { headers: adminHeaders(secretKey) }
     );
     const invRows = await invRes.json();
     const invoice = invRows?.[0];

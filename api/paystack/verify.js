@@ -18,6 +18,13 @@ function format12Hour(timeStr = "") {
   return `${h12}:${String(m).padStart(2, "0")} ${period}`;
 }
 
+function adminHeaders(secretKey, extra = {}) {
+  const base = secretKey.startsWith("sb_")
+    ? { apikey: secretKey }
+    : { apikey: secretKey, Authorization: `Bearer ${secretKey}` };
+  return { ...base, ...extra };
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -25,12 +32,15 @@ export default async function handler(req, res) {
 
   const supabaseUrl = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL;
   const supabaseAnonKey =
-    process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY;
-  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+  const secretKey =
+    process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
   const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
   const resendApiKey = process.env.RESEND_API_KEY;
 
-  if (!supabaseUrl || !supabaseAnonKey || !serviceRoleKey) {
+  if (!supabaseUrl || !secretKey) {
     return res
       .status(500)
       .json({ error: "Server Supabase environment variables are missing." });
@@ -43,10 +53,13 @@ export default async function handler(req, res) {
   }
 
   try {
+    const body =
+      typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
+
     // 1. Verify caller JWT
     const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
       headers: {
-        apikey: supabaseAnonKey,
+        apikey: supabaseAnonKey || secretKey,
         Authorization: `Bearer ${token}`,
       },
     });
@@ -55,7 +68,7 @@ export default async function handler(req, res) {
     }
     const user = await userRes.json();
 
-    const { reference } = req.body || {};
+    const { reference } = body;
     if (!reference) {
       return res.status(400).json({ error: "Payment reference is required." });
     }
@@ -63,38 +76,30 @@ export default async function handler(req, res) {
     // 2. Load matching invoice
     const invRes = await fetch(
       `${supabaseUrl}/rest/v1/invoices?paystack_reference=eq.${encodeURIComponent(reference)}&limit=1`,
-      {
-        headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
-        },
-      }
+      { headers: adminHeaders(secretKey) }
     );
     const invRows = await invRes.json();
     const invoice = invRows?.[0];
 
     if (!invoice) {
-      return res.status(404).json({ error: "Invoice for this reference was not found." });
+      return res
+        .status(404)
+        .json({ error: "Invoice for this reference was not found." });
     }
 
     if (invoice.student_id !== user.id) {
-      // Allow admins to verify too
       const profRes = await fetch(
         `${supabaseUrl}/rest/v1/profiles?id=eq.${user.id}&select=role&limit=1`,
-        {
-          headers: {
-            apikey: serviceRoleKey,
-            Authorization: `Bearer ${serviceRoleKey}`,
-          },
-        }
+        { headers: adminHeaders(secretKey) }
       );
       const profs = await profRes.json();
       if (!["admin", "super_admin"].includes(profs?.[0]?.role)) {
-        return res.status(403).json({ error: "Unauthorized invoice verification." });
+        return res
+          .status(403)
+          .json({ error: "Unauthorized invoice verification." });
       }
     }
 
-    // Idempotency: if already paid, just return the receipt
     if (invoice.status === "paid") {
       return res.status(200).json({ ok: true, alreadyPaid: true, invoice });
     }
@@ -107,14 +112,16 @@ export default async function handler(req, res) {
       const bypassAllowed =
         !paystackSecret || process.env.ALLOW_TEST_PAYMENT_BYPASS === "true";
       if (!bypassAllowed) {
-        return res
-          .status(403)
-          .json({ error: "Test bypass is disabled when live Paystack is active." });
+        return res.status(403).json({
+          error: "Test bypass is disabled when live Paystack is active.",
+        });
       }
       paymentChannel = "test_bypass";
     } else {
       if (!paystackSecret) {
-        return res.status(500).json({ error: "PAYSTACK_SECRET_KEY is not configured." });
+        return res
+          .status(500)
+          .json({ error: "PAYSTACK_SECRET_KEY is not configured." });
       }
 
       const verifyRes = await fetch(
@@ -154,12 +161,10 @@ export default async function handler(req, res) {
       `${supabaseUrl}/rest/v1/invoices?id=eq.${encodeURIComponent(invoice.id)}`,
       {
         method: "PATCH",
-        headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
+        headers: adminHeaders(secretKey, {
           "Content-Type": "application/json",
           Prefer: "return=representation",
-        },
+        }),
         body: JSON.stringify({
           status: "paid",
           receipt_number: receiptNumber,
@@ -191,11 +196,7 @@ export default async function handler(req, res) {
       `${supabaseUrl}/rest/v1/student_course_plans?student_id=eq.${invoice.student_id}&status=in.(pending,invoiced,confirmed)`,
       {
         method: "PATCH",
-        headers: {
-          apikey: serviceRoleKey,
-          Authorization: `Bearer ${serviceRoleKey}`,
-          "Content-Type": "application/json",
-        },
+        headers: adminHeaders(secretKey, { "Content-Type": "application/json" }),
         body: JSON.stringify({
           status: "active",
           updated_at: nowIso,
@@ -203,7 +204,7 @@ export default async function handler(req, res) {
       }
     );
 
-    // 6. Send branded Official Payment Receipt via Resend
+    // 6. Email branded Official Payment Receipt via Resend
     let emailSent = false;
     if (resendApiKey && paidInvoice.student_email) {
       try {
