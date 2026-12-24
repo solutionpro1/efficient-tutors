@@ -2,27 +2,34 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft,
-  Shield,
-  Users,
+  ArrowRight,
+  LayoutDashboard,
+  BookOpen,
+  Calendar,
+  Receipt,
   Inbox,
+  Users,
+  Shield,
   Search,
   RefreshCw,
   CheckCircle2,
   AlertCircle,
   Lock,
-  Calendar,
   Clock,
-  Receipt,
-  Sliders,
   Send,
   X,
   Banknote,
   Ban,
+  Plus,
+  Pencil,
+  Trash2,
+  Eye,
+  EyeOff,
+  GraduationCap,
 } from "lucide-react";
 import { useAuth } from "../../lib/AuthContext";
 import { supabase } from "../../lib/supabase";
 import { SITE } from "../../data/siteContent";
-import BrandLogo from "../../components/BrandLogo";
 import LeadsManager from "../../components/LeadsManager";
 import ReceiptModal from "../../components/ReceiptModal";
 
@@ -46,6 +53,16 @@ const INVOICE_STATUS_BADGES = {
   unpaid: "bg-amber-50 text-amber-900 border-amber-200",
   cancelled: "bg-slate-100 text-slate-600 border-slate-200",
 };
+
+const SUBJECT_CATEGORIES = [
+  "Mathematics",
+  "Sciences",
+  "Languages & Literature",
+  "Commercial & Social Sciences",
+  "International Exams (IGCSE / SAT)",
+  "Tech & Coding",
+  "General",
+];
 
 function format12Hour(timeStr = "") {
   if (!timeStr) return "";
@@ -72,52 +89,76 @@ function generateInvoiceNumber() {
   return `INV-${ym}-${rand}`;
 }
 
+function formatStudentLevel(level, examFocus, track) {
+  const parts = [];
+  if (level) parts.push(level);
+  if (examFocus) parts.push(examFocus);
+  if (parts.length > 0) return parts.join(" • ");
+  if (track === "international") return "International Track";
+  if (track === "nigerian") return "Nigerian Track";
+  return "";
+}
+
+const EMPTY_SUBJECT_FORM = {
+  id: null,
+  name: "",
+  category: "Sciences",
+  description: "",
+  hourly_rate_ngn: 5000,
+  weeks_per_month: 4,
+  is_active: true,
+};
+
 export default function SuperAdmin() {
   const { user, profile, loading: authLoading } = useAuth();
   const isAdmin = ["admin", "super_admin"].includes(profile?.role);
   const isSuperAdmin = profile?.role === "super_admin";
 
+  // Workspace navigation
+  const [activeSection, setActiveSection] = useState("overview"); // overview | subjects | schedules | invoices | leads | users
+
+  // Core data
   const [users, setUsers] = useState([]);
+  const [subjects, setSubjects] = useState([]);
   const [studyPlans, setStudyPlans] = useState([]);
   const [invoices, setInvoices] = useState([]);
-  const [plansError, setPlansError] = useState("");
-  const [billingError, setBillingError] = useState("");
+  const [newLeadsCount, setNewLeadsCount] = useState(0);
 
-  // Editable billing metrics (backed by public.billing_settings)
+  // Fallback billing settings (default invoice note + legacy fallback rate)
   const [billingSettings, setBillingSettings] = useState({
     hourly_rate_ngn: 5000,
     weeks_per_month: 4,
     default_note:
       "Payment activates your scheduled 1-hour tutoring sessions and unlocks full portal access.",
   });
-  const [savingSettings, setSavingSettings] = useState(false);
+  const [savingNote, setSavingNote] = useState(false);
 
-  const [stats, setStats] = useState({
-    users: 0,
-    newLeads: 0,
-    pendingPlans: 0,
-    unpaidInvoices: 0,
-    paidRevenue: 0,
-  });
+  // Isolated errors
+  const [subjectsError, setSubjectsError] = useState("");
+  const [plansError, setPlansError] = useState("");
+  const [billingError, setBillingError] = useState("");
 
+  // Filters
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState("");
-  const [roleFilter, setRoleFilter] = useState("all");
+  const [subjectSearch, setSubjectSearch] = useState("");
   const [planSearch, setPlanSearch] = useState("");
   const [planStatusFilter, setPlanStatusFilter] = useState("all");
   const [invoiceSearch, setInvoiceSearch] = useState("");
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState("all");
-  const [activeTab, setActiveTab] = useState("all"); // all | schedules | billing | leads | users
+  const [userSearch, setUserSearch] = useState("");
+  const [roleFilter, setRoleFilter] = useState("all");
 
+  // Action states
   const [updatingId, setUpdatingId] = useState(null);
   const [updatingPlanKey, setUpdatingPlanKey] = useState(null);
   const [updatingInvoiceId, setUpdatingInvoiceId] = useState(null);
+  const [savingSubject, setSavingSubject] = useState(false);
+  const [togglingSubjectId, setTogglingSubjectId] = useState(null);
 
-  // Approve & Push Invoice modal state
+  // Modals
+  const [subjectModal, setSubjectModal] = useState(null); // null or EMPTY_SUBJECT_FORM copy
   const [invoiceDraft, setInvoiceDraft] = useState(null);
   const [sendingInvoice, setSendingInvoice] = useState(false);
-
-  // Official Receipt popup modal state
   const [activeReceipt, setActiveReceipt] = useState(null);
 
   const [feedback, setFeedback] = useState({ type: "", text: "" });
@@ -125,13 +166,15 @@ export default function SuperAdmin() {
   async function loadAdminData() {
     setLoading(true);
     setFeedback({ type: "", text: "" });
+    setSubjectsError("");
     setPlansError("");
     setBillingError("");
 
     try {
       const [
         { data: profileRows, error: profilesErr },
-        { count: newLeadsCount },
+        { count: leadsCount },
+        { data: subjectRows, error: subjectQueryErr },
         { data: planRows, error: planQueryErr },
         { data: settingsRow, error: settingsErr },
         { data: invoiceRows, error: invQueryErr },
@@ -144,6 +187,10 @@ export default function SuperAdmin() {
           .from("inquiries")
           .select("id", { count: "exact", head: true })
           .eq("status", "new"),
+        supabase
+          .from("subjects")
+          .select("*")
+          .order("name", { ascending: true }),
         supabase
           .from("student_course_plans")
           .select("*, course_appointments(*)")
@@ -161,19 +208,27 @@ export default function SuperAdmin() {
 
       if (profilesErr) throw profilesErr;
 
-      const list = profileRows || [];
-      setUsers(list);
+      setUsers(profileRows || []);
+      setNewLeadsCount(leadsCount || 0);
 
-      let plansList = [];
+      if (subjectQueryErr) {
+        setSubjectsError(
+          subjectQueryErr.message ||
+            "Could not load subjects. Run the Step 1 SQL migration in Supabase."
+        );
+        setSubjects([]);
+      } else {
+        setSubjects(subjectRows || []);
+      }
+
       if (planQueryErr) {
         setPlansError(
-          planQueryErr.message ||
-            "Could not load student study plans. Make sure the SQL migration has been run in Supabase."
+          planQueryErr.message || "Could not load student study plans."
         );
+        setStudyPlans([]);
       } else {
-        plansList = planRows || [];
+        setStudyPlans(planRows || []);
       }
-      setStudyPlans(plansList);
 
       if (settingsRow) {
         setBillingSettings({
@@ -185,30 +240,15 @@ export default function SuperAdmin() {
         });
       }
 
-      let invList = [];
       if (settingsErr || invQueryErr) {
         setBillingError(
           (settingsErr || invQueryErr)?.message ||
-            "Could not load billing tables. Run the billing SQL migration in Supabase."
+            "Could not load billing records."
         );
+        setInvoices([]);
       } else {
-        invList = invoiceRows || [];
+        setInvoices(invoiceRows || []);
       }
-      setInvoices(invList);
-
-      const pendingCount = plansList.filter((p) => p.status === "pending").length;
-      const unpaidCount = invList.filter((i) => i.status === "unpaid").length;
-      const paidTotal = invList
-        .filter((i) => i.status === "paid")
-        .reduce((sum, i) => sum + Number(i.amount_ngn || 0), 0);
-
-      setStats({
-        users: list.length,
-        newLeads: newLeadsCount || 0,
-        pendingPlans: pendingCount,
-        unpaidInvoices: unpaidCount,
-        paidRevenue: paidTotal,
-      });
     } catch (err) {
       setFeedback({
         type: "error",
@@ -227,69 +267,406 @@ export default function SuperAdmin() {
     }
   }, [isAdmin, authLoading]);
 
-  async function handleSaveBillingSettings(e) {
+  // Fast lookup maps
+  const profilesById = useMemo(() => {
+    const map = {};
+    users.forEach((u) => {
+      map[u.id] = u;
+    });
+    return map;
+  }, [users]);
+
+  const subjectsById = useMemo(() => {
+    const map = {};
+    subjects.forEach((s) => {
+      map[s.id] = s;
+    });
+    return map;
+  }, [subjects]);
+
+  const subjectsByName = useMemo(() => {
+    const map = {};
+    subjects.forEach((s) => {
+      map[String(s.name || "").trim().toLowerCase()] = s;
+    });
+    return map;
+  }, [subjects]);
+
+  const latestInvoiceByStudent = useMemo(() => {
+    const map = {};
+    invoices.forEach((inv) => {
+      if (!map[inv.student_id]) {
+        map[inv.student_id] = inv;
+      }
+    });
+    return map;
+  }, [invoices]);
+
+  // Resolve per-subject pricing metrics for any plan (with safe fallback for legacy rows)
+  function resolvePlanPricing(plan) {
+    const matchedSubject =
+      (plan.subject_id && subjectsById[plan.subject_id]) ||
+      subjectsByName[String(plan.subject_name || "").trim().toLowerCase()] ||
+      null;
+
+    const rate =
+      Number(plan.hourly_rate_ngn) > 0
+        ? Number(plan.hourly_rate_ngn)
+        : matchedSubject
+        ? Number(matchedSubject.hourly_rate_ngn)
+        : Number(billingSettings.hourly_rate_ngn) || 5000;
+
+    const weeks =
+      Number(plan.weeks_per_month) > 0
+        ? Number(plan.weeks_per_month)
+        : matchedSubject
+        ? Number(matchedSubject.weeks_per_month)
+        : Number(billingSettings.weeks_per_month) || 4;
+
+    const monthlyHours =
+      plan.frequency_type === "weekly"
+        ? Number(plan.contacts_count) * weeks
+        : Number(plan.contacts_count);
+
+    return {
+      rate,
+      weeks,
+      monthlyHours,
+      subtotal: monthlyHours * rate,
+    };
+  }
+
+  // Group plans per student with per-subject pricing totals
+  const groupedStudentPlans = useMemo(() => {
+    const groupsMap = new Map();
+
+    studyPlans.forEach((plan) => {
+      const studentProfile = profilesById[plan.student_id];
+      const studentName =
+        studentProfile?.full_name || plan.student_name || "Unnamed Student";
+      const studentEmail =
+        studentProfile?.email || `ID: ${plan.student_id.slice(0, 8)}...`;
+
+      if (!groupsMap.has(plan.student_id)) {
+        groupsMap.set(plan.student_id, {
+          student_id: plan.student_id,
+          studentName,
+          studentEmail,
+          curriculum_track:
+            plan.curriculum_track || studentProfile?.curriculum_track || "",
+          class_level: plan.class_level || studentProfile?.class_level || "",
+          exam_focus: plan.exam_focus || studentProfile?.exam_focus || "",
+          notes: plan.notes || "",
+          plans: [],
+        });
+      }
+
+      const entry = groupsMap.get(plan.student_id);
+      if (!entry.notes && plan.notes) entry.notes = plan.notes;
+      if (!entry.class_level && plan.class_level) {
+        entry.class_level = plan.class_level;
+      }
+      if (!entry.exam_focus && plan.exam_focus) {
+        entry.exam_focus = plan.exam_focus;
+      }
+      if (!entry.curriculum_track && plan.curriculum_track) {
+        entry.curriculum_track = plan.curriculum_track;
+      }
+      entry.plans.push(plan);
+    });
+
+    return Array.from(groupsMap.values()).map((group) => {
+      let totalHours = 0;
+      let totalAmount = 0;
+
+      const enrichedPlans = group.plans.map((p) => {
+        const pricing = resolvePlanPricing(p);
+        if (p.status !== "paused") {
+          totalHours += pricing.monthlyHours;
+          totalAmount += pricing.subtotal;
+        }
+        return { ...p, _pricing: pricing };
+      });
+
+      const hasPending = enrichedPlans.some((p) => p.status === "pending");
+
+      return {
+        ...group,
+        plans: enrichedPlans,
+        estMonthlyHours: totalHours,
+        estAmountNgn: totalAmount,
+        hasPending,
+        levelBadge: formatStudentLevel(
+          group.class_level,
+          group.exam_focus,
+          group.curriculum_track
+        ),
+        latestInvoice: latestInvoiceByStudent[group.student_id] || null,
+      };
+    });
+  }, [
+    studyPlans,
+    profilesById,
+    latestInvoiceByStudent,
+    subjectsById,
+    subjectsByName,
+    billingSettings,
+  ]);
+
+  const filteredStudentGroups = useMemo(() => {
+    const term = planSearch.trim().toLowerCase();
+    return groupedStudentPlans.filter((group) => {
+      const matchesStatus =
+        planStatusFilter === "all" ||
+        group.plans.some((p) => p.status === planStatusFilter);
+      const matchesSearch =
+        !term ||
+        group.studentName.toLowerCase().includes(term) ||
+        group.studentEmail.toLowerCase().includes(term) ||
+        group.levelBadge.toLowerCase().includes(term) ||
+        group.plans.some((p) =>
+          String(p.subject_name || "").toLowerCase().includes(term)
+        );
+      return matchesStatus && matchesSearch;
+    });
+  }, [groupedStudentPlans, planSearch, planStatusFilter]);
+
+  const filteredSubjects = useMemo(() => {
+    const term = subjectSearch.trim().toLowerCase();
+    return subjects.filter((s) => {
+      if (!term) return true;
+      return (
+        String(s.name || "").toLowerCase().includes(term) ||
+        String(s.category || "").toLowerCase().includes(term) ||
+        String(s.description || "").toLowerCase().includes(term)
+      );
+    });
+  }, [subjects, subjectSearch]);
+
+  const filteredInvoices = useMemo(() => {
+    const term = invoiceSearch.trim().toLowerCase();
+    return invoices.filter((inv) => {
+      const matchesStatus =
+        invoiceStatusFilter === "all" || inv.status === invoiceStatusFilter;
+      const matchesTerm =
+        !term ||
+        String(inv.invoice_number || "").toLowerCase().includes(term) ||
+        String(inv.receipt_number || "").toLowerCase().includes(term) ||
+        String(inv.student_name || "").toLowerCase().includes(term) ||
+        String(inv.student_email || "").toLowerCase().includes(term);
+      return matchesStatus && matchesTerm;
+    });
+  }, [invoices, invoiceSearch, invoiceStatusFilter]);
+
+  const filteredUsers = useMemo(() => {
+    const term = userSearch.trim().toLowerCase();
+    return users.filter((u) => {
+      const matchesRole = roleFilter === "all" || u.role === roleFilter;
+      const matchesSearch =
+        !term ||
+        String(u.full_name || "").toLowerCase().includes(term) ||
+        String(u.email || "").toLowerCase().includes(term) ||
+        String(u.class_level || "").toLowerCase().includes(term);
+      return matchesRole && matchesSearch;
+    });
+  }, [users, roleFilter, userSearch]);
+
+  // Computed KPIs
+  const kpis = useMemo(() => {
+    const pendingStudents = groupedStudentPlans.filter(
+      (g) => g.hasPending
+    ).length;
+    const activeSubjects = subjects.filter((s) => s.is_active).length;
+    const unpaidInvoices = invoices.filter((i) => i.status === "unpaid").length;
+    const paidRevenue = invoices
+      .filter((i) => i.status === "paid")
+      .reduce((sum, i) => sum + Number(i.amount_ngn || 0), 0);
+
+    return {
+      pendingStudents,
+      activeSubjects,
+      unpaidInvoices,
+      paidRevenue,
+      totalUsers: users.length,
+      newLeads: newLeadsCount,
+    };
+  }, [groupedStudentPlans, subjects, invoices, users, newLeadsCount]);
+
+  // --- SUBJECT CRUD HANDLERS ---
+  async function handleSaveSubject(e) {
     e.preventDefault();
-    setSavingSettings(true);
+    if (!subjectModal) return;
+
+    const cleanName = subjectModal.name.trim();
+    if (!cleanName) {
+      setFeedback({ type: "error", text: "Subject name is required." });
+      return;
+    }
+
+    setSavingSubject(true);
     setFeedback({ type: "", text: "" });
 
     try {
-      const rate = Math.max(
-        0,
-        Math.round(Number(billingSettings.hourly_rate_ngn) || 0)
-      );
-      const weeks = Math.min(
-        5,
-        Math.max(1, Math.round(Number(billingSettings.weeks_per_month) || 4))
-      );
-
-      const { error } = await supabase.from("billing_settings").upsert({
-        id: 1,
-        hourly_rate_ngn: rate,
-        weeks_per_month: weeks,
-        default_note: billingSettings.default_note.trim(),
+      const payload = {
+        name: cleanName,
+        category: subjectModal.category || "General",
+        description: subjectModal.description.trim() || null,
+        hourly_rate_ngn: Math.max(
+          0,
+          Math.round(Number(subjectModal.hourly_rate_ngn) || 0)
+        ),
+        weeks_per_month: Math.min(
+          5,
+          Math.max(1, Math.round(Number(subjectModal.weeks_per_month) || 4))
+        ),
+        is_active: Boolean(subjectModal.is_active),
         updated_at: new Date().toISOString(),
-      });
+      };
 
+      if (subjectModal.id) {
+        const { error } = await supabase
+          .from("subjects")
+          .update(payload)
+          .eq("id", subjectModal.id);
+        if (error) throw error;
+        setFeedback({
+          type: "success",
+          text: `Updated "${cleanName}" (${formatNaira(payload.hourly_rate_ngn)}/hr).`,
+        });
+      } else {
+        const { error } = await supabase.from("subjects").insert(payload);
+        if (error) throw error;
+        setFeedback({
+          type: "success",
+          text: `Created subject "${cleanName}" (${formatNaira(payload.hourly_rate_ngn)}/hr). Students can now register for it.`,
+        });
+      }
+
+      setSubjectModal(null);
+      await loadAdminData();
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not save subject.",
+      });
+    } finally {
+      setSavingSubject(false);
+    }
+  }
+
+  async function handleToggleSubjectActive(subj) {
+    setTogglingSubjectId(subj.id);
+    setFeedback({ type: "", text: "" });
+
+    try {
+      const nextActive = !subj.is_active;
+      const { error } = await supabase
+        .from("subjects")
+        .update({
+          is_active: nextActive,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", subj.id);
       if (error) throw error;
 
-      setBillingSettings((prev) => ({
-        ...prev,
-        hourly_rate_ngn: rate,
-        weeks_per_month: weeks,
-      }));
+      setSubjects((prev) =>
+        prev.map((s) =>
+          s.id === subj.id ? { ...s, is_active: nextActive } : s
+        )
+      );
       setFeedback({
         type: "success",
-        text: `Billing metrics updated: ${formatNaira(rate)}/hr × ${weeks} weeks/month.`,
+        text: nextActive
+          ? `"${subj.name}" is now visible for student registration.`
+          : `"${subj.name}" is now hidden from new student registrations.`,
       });
     } catch (err) {
       setFeedback({
         type: "error",
-        text: err.message || "Could not save billing metrics.",
+        text: err.message || "Could not update subject visibility.",
       });
     } finally {
-      setSavingSettings(false);
+      setTogglingSubjectId(null);
     }
   }
 
-  function openInvoiceModal(group) {
-    const rate = Number(billingSettings.hourly_rate_ngn) || 0;
-    const weeks = Number(billingSettings.weeks_per_month) || 4;
+  async function handleDeleteSubject(subj) {
+    const confirmed = window.confirm(
+      `Delete "${subj.name}" permanently? (Tip: You can click Hide instead to keep history clean.)`
+    );
+    if (!confirmed) return;
 
+    setTogglingSubjectId(subj.id);
+    setFeedback({ type: "", text: "" });
+
+    try {
+      const { error } = await supabase
+        .from("subjects")
+        .delete()
+        .eq("id", subj.id);
+      if (error) throw error;
+
+      setSubjects((prev) => prev.filter((s) => s.id !== subj.id));
+      setFeedback({
+        type: "success",
+        text: `Deleted subject "${subj.name}".`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not delete subject.",
+      });
+    } finally {
+      setTogglingSubjectId(null);
+    }
+  }
+
+  // --- DEFAULT INVOICE NOTE ---
+  async function handleSaveDefaultNote(e) {
+    e.preventDefault();
+    setSavingNote(true);
+    setFeedback({ type: "", text: "" });
+
+    try {
+      const { error } = await supabase.from("billing_settings").upsert({
+        id: 1,
+        hourly_rate_ngn: Number(billingSettings.hourly_rate_ngn) || 5000,
+        weeks_per_month: Number(billingSettings.weeks_per_month) || 4,
+        default_note: billingSettings.default_note.trim(),
+        updated_at: new Date().toISOString(),
+      });
+      if (error) throw error;
+      setFeedback({
+        type: "success",
+        text: "Default invoice note updated.",
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not save default invoice note.",
+      });
+    } finally {
+      setSavingNote(false);
+    }
+  }
+
+  // --- INVOICING & SCHEDULE APPROVAL ---
+  function openInvoiceModal(group) {
     const billablePlans = group.plans.filter((p) => p.status !== "paused");
     const targetPlans = billablePlans.length > 0 ? billablePlans : group.plans;
 
     const items = targetPlans.map((p) => {
-      const monthlyHours =
-        p.frequency_type === "weekly"
-          ? Number(p.contacts_count) * weeks
-          : Number(p.contacts_count);
-
+      const pricing = p._pricing || resolvePlanPricing(p);
       return {
         plan_id: p.id,
+        subject_id: p.subject_id || null,
         subject_name: p.subject_name,
         frequency_type: p.frequency_type,
         contacts_count: p.contacts_count,
-        monthly_hours: monthlyHours,
+        weeks_per_month: pricing.weeks,
+        hourly_rate_ngn: pricing.rate,
+        monthly_hours: pricing.monthlyHours,
+        subtotal_ngn: pricing.subtotal,
         appointments: (p.course_appointments || []).map((a) => ({
           frequency_type: a.frequency_type,
           day_of_week: a.day_of_week,
@@ -301,16 +678,18 @@ export default function SuperAdmin() {
     });
 
     const totalHours = items.reduce((sum, i) => sum + i.monthly_hours, 0);
-    const autoAmount = totalHours * rate;
+    const autoAmount = items.reduce((sum, i) => sum + i.subtotal_ngn, 0);
+    const effectiveRate =
+      totalHours > 0 ? Math.round(autoAmount / totalHours) : 0;
 
     setInvoiceDraft({
       student_id: group.student_id,
       studentName: group.studentName,
       studentEmail: group.studentEmail,
+      levelBadge: group.levelBadge,
       items,
       totalHours,
-      hourlyRate: rate,
-      weeksPerMonth: weeks,
+      effectiveRate,
       autoAmount,
       amountNgn: autoAmount,
       dueDate: getDefaultDueDate(7),
@@ -364,14 +743,12 @@ export default function SuperAdmin() {
       const invoiceNumber = generateInvoiceNumber();
       const nowIso = new Date().toISOString();
 
-      // Supersede any existing unpaid invoices for this student to keep billing clean
       await supabase
         .from("invoices")
         .update({ status: "cancelled", updated_at: nowIso })
         .eq("student_id", invoiceDraft.student_id)
         .eq("status", "unpaid");
 
-      // Create the new official invoice
       const { data: createdInvoice, error: insertErr } = await supabase
         .from("invoices")
         .insert({
@@ -383,8 +760,8 @@ export default function SuperAdmin() {
             : null,
           items: invoiceDraft.items,
           total_hours: invoiceDraft.totalHours,
-          hourly_rate_ngn: invoiceDraft.hourlyRate,
-          weeks_per_month: invoiceDraft.weeksPerMonth,
+          hourly_rate_ngn: invoiceDraft.effectiveRate,
+          weeks_per_month: Number(billingSettings.weeks_per_month) || 4,
           amount_ngn: finalAmount,
           status: "unpaid",
           due_date: invoiceDraft.dueDate || null,
@@ -395,7 +772,6 @@ export default function SuperAdmin() {
 
       if (insertErr) throw insertErr;
 
-      // Mark the student's scheduled subjects as invoiced
       const planIds = invoiceDraft.items.map((i) => i.plan_id).filter(Boolean);
       if (planIds.length > 0) {
         const { error: planUpdErr } = await supabase
@@ -405,7 +781,6 @@ export default function SuperAdmin() {
         if (planUpdErr) throw planUpdErr;
       }
 
-      // Send branded invoice email via Resend API route
       const mailResult = await triggerInvoiceEmail(createdInvoice.id);
 
       setInvoiceDraft(null);
@@ -520,6 +895,34 @@ export default function SuperAdmin() {
     }
   }
 
+  async function handlePlanStatusChange(plan, nextStatus, studentLabel) {
+    setUpdatingPlanKey(plan.id);
+    setFeedback({ type: "", text: "" });
+
+    try {
+      const { error } = await supabase
+        .from("student_course_plans")
+        .update({ status: nextStatus, updated_at: new Date().toISOString() })
+        .eq("id", plan.id);
+      if (error) throw error;
+
+      setStudyPlans((prev) =>
+        prev.map((p) => (p.id === plan.id ? { ...p, status: nextStatus } : p))
+      );
+      setFeedback({
+        type: "success",
+        text: `Updated ${studentLabel}'s ${plan.subject_name} schedule to ${nextStatus}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not update schedule status.",
+      });
+    } finally {
+      setUpdatingPlanKey(null);
+    }
+  }
+
   async function handleRoleChange(targetUser, nextRole) {
     if (targetUser.id === user?.id) {
       setFeedback({
@@ -545,7 +948,6 @@ export default function SuperAdmin() {
         .from("profiles")
         .update({ role: nextRole })
         .eq("id", targetUser.id);
-
       if (error) throw error;
 
       setUsers((prev) =>
@@ -566,143 +968,6 @@ export default function SuperAdmin() {
       setUpdatingId(null);
     }
   }
-
-  async function handlePlanStatusChange(plan, nextStatus, studentLabel) {
-    setUpdatingPlanKey(plan.id);
-    setFeedback({ type: "", text: "" });
-
-    try {
-      const { error } = await supabase
-        .from("student_course_plans")
-        .update({ status: nextStatus, updated_at: new Date().toISOString() })
-        .eq("id", plan.id);
-
-      if (error) throw error;
-
-      setStudyPlans((prev) => {
-        const updated = prev.map((p) =>
-          p.id === plan.id ? { ...p, status: nextStatus } : p
-        );
-        setStats((s) => ({
-          ...s,
-          pendingPlans: updated.filter((p) => p.status === "pending").length,
-        }));
-        return updated;
-      });
-
-      setFeedback({
-        type: "success",
-        text: `Updated ${studentLabel}'s ${plan.subject_name} schedule to ${nextStatus}.`,
-      });
-    } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not update schedule status.",
-      });
-    } finally {
-      setUpdatingPlanKey(null);
-    }
-  }
-
-  // Map student_id -> profile
-  const profilesById = useMemo(() => {
-    const map = {};
-    users.forEach((u) => {
-      map[u.id] = u;
-    });
-    return map;
-  }, [users]);
-
-  // Latest invoice per student for quick status badges
-  const latestInvoiceByStudent = useMemo(() => {
-    const map = {};
-    invoices.forEach((inv) => {
-      if (!map[inv.student_id]) {
-        map[inv.student_id] = inv;
-      }
-    });
-    return map;
-  }, [invoices]);
-
-  // Group study plans per student using live billingSettings.weeks_per_month
-  const groupedStudentPlans = useMemo(() => {
-    const term = planSearch.trim().toLowerCase();
-    const groupsMap = new Map();
-    const weeks = Number(billingSettings.weeks_per_month) || 4;
-    const rate = Number(billingSettings.hourly_rate_ngn) || 0;
-
-    studyPlans.forEach((plan) => {
-      if (planStatusFilter !== "all" && plan.status !== planStatusFilter) {
-        return;
-      }
-
-      const studentProfile = profilesById[plan.student_id];
-      const studentName = studentProfile?.full_name || "Unnamed Student";
-      const studentEmail =
-        studentProfile?.email || `ID: ${plan.student_id.slice(0, 8)}...`;
-
-      const matchesSearch =
-        !term ||
-        studentName.toLowerCase().includes(term) ||
-        studentEmail.toLowerCase().includes(term) ||
-        String(plan.subject_name || "").toLowerCase().includes(term);
-
-      if (!matchesSearch) return;
-
-      if (!groupsMap.has(plan.student_id)) {
-        groupsMap.set(plan.student_id, {
-          student_id: plan.student_id,
-          studentName,
-          studentEmail,
-          notes: plan.notes || "",
-          plans: [],
-        });
-      }
-
-      const entry = groupsMap.get(plan.student_id);
-      if (!entry.notes && plan.notes) entry.notes = plan.notes;
-      entry.plans.push(plan);
-    });
-
-    return Array.from(groupsMap.values()).map((group) => {
-      let weeklyHours = 0;
-      let monthlyHours = 0;
-      group.plans.forEach((p) => {
-        if (p.status === "paused") return;
-        if (p.frequency_type === "weekly") weeklyHours += p.contacts_count;
-        else monthlyHours += p.contacts_count;
-      });
-      const estMonthlyHours = weeklyHours * weeks + monthlyHours;
-      return {
-        ...group,
-        estMonthlyHours,
-        estAmountNgn: estMonthlyHours * rate,
-        latestInvoice: latestInvoiceByStudent[group.student_id] || null,
-      };
-    });
-  }, [
-    studyPlans,
-    profilesById,
-    latestInvoiceByStudent,
-    planSearch,
-    planStatusFilter,
-    billingSettings,
-  ]);
-
-  const filteredInvoices = useMemo(() => {
-    const term = invoiceSearch.trim().toLowerCase();
-    return invoices.filter((inv) => {
-      const matchesStatus =
-        invoiceStatusFilter === "all" || inv.status === invoiceStatusFilter;
-      const matchesTerm =
-        !term ||
-        String(inv.invoice_number || "").toLowerCase().includes(term) ||
-        String(inv.receipt_number || "").toLowerCase().includes(term) ||
-        String(inv.student_name || "").toLowerCase().includes(term) ||
-        String(inv.student_email || "").toLowerCase().includes(term);
-      return matchesStatus && matchesTerm;
-    });
-  }, [invoices, invoiceSearch, invoiceStatusFilter]);
 
   if (authLoading) {
     return (
@@ -732,785 +997,1422 @@ export default function SuperAdmin() {
     );
   }
 
-  const filteredUsers = users.filter((u) => {
-    const matchesRole = roleFilter === "all" || u.role === roleFilter;
-    const term = search.trim().toLowerCase();
-    const matchesSearch =
-      !term ||
-      String(u.full_name || "").toLowerCase().includes(term) ||
-      String(u.email || "").toLowerCase().includes(term) ||
-      String(u.role || "").toLowerCase().includes(term);
-    return matchesRole && matchesSearch;
-  });
+  const navItems = [
+    { key: "overview", label: "Overview", icon: LayoutDashboard, badge: null },
+    {
+      key: "subjects",
+      label: "Subjects & Pricing",
+      icon: BookOpen,
+      badge: kpis.activeSubjects,
+    },
+    {
+      key: "schedules",
+      label: "Student Schedules",
+      icon: Calendar,
+      badge: kpis.pendingStudents > 0 ? kpis.pendingStudents : null,
+      highlight: kpis.pendingStudents > 0,
+    },
+    {
+      key: "invoices",
+      label: "Invoices & Receipts",
+      icon: Receipt,
+      badge: kpis.unpaidInvoices > 0 ? kpis.unpaidInvoices : null,
+    },
+    {
+      key: "leads",
+      label: "Contact Leads",
+      icon: Inbox,
+      badge: kpis.newLeads > 0 ? kpis.newLeads : null,
+    },
+    {
+      key: "users",
+      label: "Users & Roles",
+      icon: Users,
+      badge: kpis.totalUsers,
+    },
+  ];
+
+  const pendingGroups = groupedStudentPlans.filter((g) => g.hasPending);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-10">
-      {/* Header Banner */}
-      <section className="rounded-3xl bg-navy text-cream p-7 sm:p-10 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div className="flex items-start gap-4">
-          <BrandLogo size="md" darkBg />
-          <div className="space-y-1.5">
-            <Link
-              to="/dashboard"
-              className="inline-flex items-center gap-1.5 text-xs font-bold text-gold hover:text-gold-light"
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+      <div className="flex flex-col lg:flex-row gap-6 items-start">
+        {/* LEFT SIDEBAR (Desktop) */}
+        <aside className="hidden lg:flex flex-col w-64 shrink-0 sticky top-20 bg-white rounded-3xl border border-navy/10 shadow-sm p-4 space-y-5">
+          <div className="px-2 pt-1 pb-3 border-b border-navy/10 space-y-1">
+            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-navy text-gold text-[10px] font-bold uppercase tracking-wider">
+              <Shield className="w-3 h-3" />
+              {isSuperAdmin ? "Super Admin" : "Admin"}
+            </span>
+            <h1 className="text-lg font-bold text-navy leading-tight">
+              Control Center
+            </h1>
+            <p className="text-xs text-ink/60">
+              {profile?.full_name || user?.email}
+            </p>
+          </div>
+
+          <nav className="space-y-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeSection === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setActiveSection(item.key)}
+                  className={`w-full flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl text-sm font-bold transition-all ${
+                    isActive
+                      ? "bg-navy text-cream shadow-sm"
+                      : "text-navy/75 hover:bg-cream hover:text-navy"
+                  }`}
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <Icon
+                      className={`w-4 h-4 ${
+                        isActive ? "text-gold" : "text-navy/50"
+                      }`}
+                    />
+                    {item.label}
+                  </span>
+                  {item.badge !== null && (
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
+                        isActive
+                          ? "bg-gold text-navy"
+                          : item.highlight
+                          ? "bg-amber-100 text-amber-900"
+                          : "bg-navy/5 text-navy/70"
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="pt-3 border-t border-navy/10 space-y-2">
+            <button
+              type="button"
+              onClick={() => setSubjectModal({ ...EMPTY_SUBJECT_FORM })}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-gold/20 text-navy text-xs font-bold hover:bg-gold/30 transition-colors"
             >
-              <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
-            </Link>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl sm:text-3xl font-bold text-white">
-                Admin Control Center
-              </h1>
-              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-gold text-navy text-xs font-bold uppercase tracking-wider">
-                <Shield className="w-3 h-3" />
+              <Plus className="w-4 h-4" /> Add New Subject
+            </button>
+            <button
+              type="button"
+              onClick={loadAdminData}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-navy/15 text-navy/75 text-xs font-bold hover:border-gold hover:text-navy transition-colors"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-gold ${loading ? "animate-spin" : ""}`}
+              />
+              Refresh Data
+            </button>
+          </div>
+        </aside>
+
+        {/* MOBILE TOP SECTION BAR */}
+        <div className="lg:hidden w-full space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <span className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-widest text-gold">
+                <Shield className="w-3 h-3" />{" "}
                 {isSuperAdmin ? "Super Admin" : "Admin"}
               </span>
+              <h1 className="text-xl font-bold text-navy">Control Center</h1>
             </div>
-            <p className="text-sm text-cream/75 max-w-xl">
-              Configure hourly billing metrics, approve student 1-hour subject
-              schedules, push invoices, verify payments, and manage roles.
-            </p>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSubjectModal({ ...EMPTY_SUBJECT_FORM })}
+                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-navy text-cream text-xs font-bold"
+              >
+                <Plus className="w-3.5 h-3.5 text-gold" /> Subject
+              </button>
+              <button
+                type="button"
+                onClick={loadAdminData}
+                aria-label="Refresh"
+                className="p-2 rounded-xl bg-white border border-navy/15 text-navy"
+              >
+                <RefreshCw
+                  className={`w-4 h-4 text-gold ${loading ? "animate-spin" : ""}`}
+                />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex gap-2 overflow-x-auto pb-1">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeSection === item.key;
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => setActiveSection(item.key)}
+                  className={`shrink-0 inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors ${
+                    isActive
+                      ? "bg-navy text-cream"
+                      : "bg-white text-navy border border-navy/15"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 text-gold" />
+                  {item.label}
+                  {item.badge !== null && (
+                    <span
+                      className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] ${
+                        isActive
+                          ? "bg-gold text-navy"
+                          : "bg-navy/10 text-navy"
+                      }`}
+                    >
+                      {item.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={loadAdminData}
-          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-white/10 text-cream text-xs sm:text-sm font-bold hover:bg-white/20 transition-colors shrink-0"
-        >
-          <RefreshCw
-            className={`w-4 h-4 text-gold ${loading ? "animate-spin" : ""}`}
-          />
-          Refresh All
-        </button>
-      </section>
+        {/* MAIN WORKSPACE CONTENT */}
+        <main className="flex-1 min-w-0 w-full space-y-6">
+          {/* Global Feedback Banner */}
+          {feedback.text && (
+            <div
+              className={`p-4 rounded-2xl border text-sm flex items-center justify-between gap-3 ${
+                feedback.type === "error"
+                  ? "bg-rose-50 border-rose-200 text-rose-800"
+                  : "bg-emerald-50 border-emerald-200 text-emerald-800"
+              }`}
+            >
+              <div className="flex items-center gap-2.5">
+                {feedback.type === "error" ? (
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                )}
+                <span>{feedback.text}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFeedback({ type: "", text: "" })}
+                className="opacity-60 hover:opacity-100"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
 
-      {/* Top KPI Cards */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
-        <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
-              Pending Plans
-            </p>
-            <p className="text-2xl sm:text-3xl font-bold text-gold mt-1">
-              {stats.pendingPlans}
-            </p>
-          </div>
-          <Calendar className="w-7 h-7 text-gold shrink-0" />
-        </div>
+          {/* ================= 1. OVERVIEW SECTION ================= */}
+          {activeSection === "overview" && (
+            <div className="space-y-6">
+              {/* Compact Welcome Header */}
+              <section className="rounded-3xl bg-navy text-cream p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-md">
+                <div>
+                  <p className="text-xs uppercase tracking-widest text-gold font-bold">
+                    {SITE.brandName} Admin Workspace
+                  </p>
+                  <h2 className="text-2xl font-bold text-white mt-1">
+                    Welcome back,{" "}
+                    {profile?.full_name?.split(" ")[0] || "Admin"}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-cream/75 mt-1">
+                    Manage subjects &amp; pricing, approve student schedules,
+                    and track Paystack invoices from one neat hub.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubjectModal({ ...EMPTY_SUBJECT_FORM })}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gold text-navy text-xs sm:text-sm font-bold hover:opacity-95 shrink-0"
+                >
+                  <Plus className="w-4 h-4" /> Create Subject
+                </button>
+              </section>
 
-        <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
-              Unpaid Invoices
-            </p>
-            <p className="text-2xl sm:text-3xl font-bold text-amber-600 mt-1">
-              {stats.unpaidInvoices}
-            </p>
-          </div>
-          <Receipt className="w-7 h-7 text-gold shrink-0" />
-        </div>
+              {/* KPI Grid */}
+              <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <button
+                  type="button"
+                  onClick={() => setActiveSection("schedules")}
+                  className="text-left p-5 rounded-2xl bg-white border border-navy/10 shadow-sm hover:border-gold transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                      Pending Schedules
+                    </p>
+                    <Calendar className="w-5 h-5 text-gold" />
+                  </div>
+                  <p className="text-3xl font-bold text-navy mt-2">
+                    {kpis.pendingStudents}
+                  </p>
+                  <p className="text-[11px] text-ink/60 mt-1">
+                    Awaiting approval &amp; invoice
+                  </p>
+                </button>
 
-        <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
-              Paid Revenue
-            </p>
-            <p className="text-xl sm:text-2xl font-bold text-emerald-700 mt-1">
-              {formatNaira(stats.paidRevenue)}
-            </p>
-          </div>
-          <Banknote className="w-7 h-7 text-gold shrink-0" />
-        </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection("subjects")}
+                  className="text-left p-5 rounded-2xl bg-white border border-navy/10 shadow-sm hover:border-gold transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                      Active Subjects
+                    </p>
+                    <BookOpen className="w-5 h-5 text-gold" />
+                  </div>
+                  <p className="text-3xl font-bold text-navy mt-2">
+                    {kpis.activeSubjects}
+                  </p>
+                  <p className="text-[11px] text-ink/60 mt-1">
+                    Available for student signup
+                  </p>
+                </button>
 
-        <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
-          <div>
-            <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
-              Total Accounts
-            </p>
-            <p className="text-2xl sm:text-3xl font-bold text-navy mt-1">
-              {stats.users}
-            </p>
-          </div>
-          <Users className="w-7 h-7 text-gold shrink-0" />
-        </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection("invoices")}
+                  className="text-left p-5 rounded-2xl bg-white border border-navy/10 shadow-sm hover:border-gold transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                      Unpaid Invoices
+                    </p>
+                    <Receipt className="w-5 h-5 text-amber-600" />
+                  </div>
+                  <p className="text-3xl font-bold text-amber-600 mt-2">
+                    {kpis.unpaidInvoices}
+                  </p>
+                  <p className="text-[11px] text-ink/60 mt-1">
+                    Awaiting student payment
+                  </p>
+                </button>
 
-        <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between col-span-2 sm:col-span-1">
-          <div>
-            <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
-              New Leads
-            </p>
-            <p className="text-2xl sm:text-3xl font-bold text-navy mt-1">
-              {stats.newLeads}
-            </p>
-          </div>
-          <Inbox className="w-7 h-7 text-gold shrink-0" />
-        </div>
-      </section>
+                <button
+                  type="button"
+                  onClick={() => setActiveSection("invoices")}
+                  className="text-left p-5 rounded-2xl bg-white border border-navy/10 shadow-sm hover:border-gold transition-colors"
+                >
+                  <div className="flex items-center justify-between">
+                    <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                      Paid Revenue
+                    </p>
+                    <Banknote className="w-5 h-5 text-emerald-700" />
+                  </div>
+                  <p className="text-2xl font-bold text-emerald-700 mt-2">
+                    {formatNaira(kpis.paidRevenue)}
+                  </p>
+                  <p className="text-[11px] text-ink/60 mt-1">
+                    Confirmed tuition receipts
+                  </p>
+                </button>
+              </section>
 
-      {/* View Switcher */}
-      <div className="flex flex-wrap gap-2">
-        {[
-          { key: "all", label: "Show All Panels" },
-          {
-            key: "schedules",
-            label: `Study Plans (${stats.pendingPlans} Pending)`,
-          },
-          {
-            key: "billing",
-            label: `Billing & Invoices (${stats.unpaidInvoices} Unpaid)`,
-          },
-          { key: "leads", label: `Contact Leads (${stats.newLeads} New)` },
-          { key: "users", label: `Users & Roles (${stats.users})` },
-        ].map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            onClick={() => setActiveTab(tab.key)}
-            className={`px-4 py-2 rounded-full text-xs sm:text-sm font-bold transition-colors ${
-              activeTab === tab.key
-                ? "bg-navy text-cream"
-                : "bg-white text-navy border border-navy/15 hover:border-gold"
-            }`}
-          >
-            {tab.label}
-          </button>
-        ))}
+              {/* Setup Prompt if No Subjects Yet */}
+              {!loading && subjects.length === 0 && (
+                <section className="rounded-2xl bg-amber-50 border border-amber-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <p className="text-sm font-bold text-amber-950">
+                      No subjects created yet
+                    </p>
+                    <p className="text-xs text-amber-900/80">
+                      Students can only register for active subjects you create
+                      here. Add your first subjects with their ₦ hourly rates.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveSection("subjects");
+                      setSubjectModal({ ...EMPTY_SUBJECT_FORM });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-navy text-cream text-xs font-bold shrink-0"
+                  >
+                    <Plus className="w-4 h-4 text-gold" /> Add First Subject
+                  </button>
+                </section>
+              )}
+
+              {/* Quick Action Queues */}
+              <div className="grid lg:grid-cols-2 gap-6">
+                {/* Pending Approvals */}
+                <section className="bg-white rounded-3xl border border-navy/10 p-6 shadow-sm space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-base font-bold text-navy">
+                        Pending Schedule Approvals
+                      </h3>
+                      <p className="text-xs text-ink/65">
+                        Students waiting for an invoice
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection("schedules")}
+                      className="text-xs font-bold text-gold hover:underline inline-flex items-center gap-1"
+                    >
+                      View all <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {pendingGroups.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-ink/60 bg-cream/60 rounded-2xl border border-navy/5">
+                      All caught up — no pending student schedules.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {pendingGroups.slice(0, 4).map((g) => (
+                        <div
+                          key={g.student_id}
+                          className="p-4 rounded-2xl bg-cream/60 border border-navy/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div>
+                            <p className="font-bold text-navy text-sm">
+                              {g.studentName}
+                            </p>
+                            <p className="text-xs text-ink/70">
+                              {g.levelBadge ? `${g.levelBadge} • ` : ""}
+                              {g.plans.length}{" "}
+                              {g.plans.length === 1 ? "subject" : "subjects"} •{" "}
+                              <strong className="text-navy">
+                                {formatNaira(g.estAmountNgn)}
+                              </strong>
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => openInvoiceModal(g)}
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light shrink-0"
+                          >
+                            <Send className="w-3.5 h-3.5 text-gold" /> Approve
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+
+                {/* Recent Invoices */}
+                <section className="bg-white rounded-3xl border border-navy/10 p-6 shadow-sm space-y-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h3 className="text-base font-bold text-navy">
+                        Recent Invoices &amp; Receipts
+                      </h3>
+                      <p className="text-xs text-ink/65">
+                        Latest billing activity
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveSection("invoices")}
+                      className="text-xs font-bold text-gold hover:underline inline-flex items-center gap-1"
+                    >
+                      View all <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {invoices.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-ink/60 bg-cream/60 rounded-2xl border border-navy/5">
+                      No invoices issued yet.
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {invoices.slice(0, 4).map((inv) => (
+                        <div
+                          key={inv.id}
+                          className="p-3.5 rounded-2xl bg-cream/60 border border-navy/10 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-navy text-sm truncate">
+                              {inv.student_name || "Student"}
+                            </p>
+                            <p className="text-[11px] font-mono text-ink/65">
+                              {inv.invoice_number} •{" "}
+                              {formatNaira(inv.amount_ngn)}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span
+                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border capitalize ${
+                                INVOICE_STATUS_BADGES[inv.status] ||
+                                INVOICE_STATUS_BADGES.unpaid
+                              }`}
+                            >
+                              {inv.status}
+                            </span>
+                            {inv.status === "paid" && (
+                              <button
+                                type="button"
+                                onClick={() => setActiveReceipt(inv)}
+                                className="p-1.5 rounded-lg bg-navy text-gold hover:bg-navy-light"
+                                title="View Receipt"
+                              >
+                                <Receipt className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+            </div>
+          )}
+
+          {/* ================= 2. SUBJECTS & PRICING SECTION ================= */}
+          {activeSection === "subjects" && (
+            <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                    Course Catalog &amp; Rates
+                  </span>
+                  <h2 className="text-2xl font-bold text-navy mt-0.5">
+                    Subjects &amp; Pricing Metrics
+                  </h2>
+                  <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
+                    Only <strong>Active</strong> subjects appear on the student
+                    registration wizard, showing their exact ₦ hourly rate.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setSubjectModal({ ...EMPTY_SUBJECT_FORM })}
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light shrink-0"
+                >
+                  <Plus className="w-4 h-4 text-gold" /> Create Subject
+                </button>
+              </div>
+
+              {subjectsError && (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{subjectsError}</span>
+                </div>
+              )}
+
+              <div className="relative max-w-sm">
+                <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={subjectSearch}
+                  onChange={(e) => setSubjectSearch(e.target.value)}
+                  placeholder="Search subjects or category..."
+                  className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full"
+                />
+              </div>
+
+              {loading ? (
+                <div className="py-12 text-center text-sm text-navy/60">
+                  Loading subjects...
+                </div>
+              ) : filteredSubjects.length === 0 ? (
+                <div className="py-12 text-center bg-cream/50 rounded-2xl border border-navy/10 space-y-3">
+                  <BookOpen className="w-9 h-9 text-gold mx-auto" />
+                  <p className="text-sm font-bold text-navy">
+                    {subjects.length === 0
+                      ? "No subjects created yet"
+                      : "No subjects match your search"}
+                  </p>
+                  <p className="text-xs text-ink/70 max-w-md mx-auto">
+                    Add subjects like Mathematics, Physics, IGCSE Chemistry, or
+                    SAT Prep with their own NGN hourly rate and monthly
+                    multiplier.
+                  </p>
+                  {subjects.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSubjectModal({ ...EMPTY_SUBJECT_FORM })}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold"
+                    >
+                      <Plus className="w-4 h-4 text-gold" /> Add First Subject
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid md:grid-cols-2 gap-4">
+                  {filteredSubjects.map((subj) => (
+                    <div
+                      key={subj.id}
+                      className={`p-5 rounded-2xl border transition-all space-y-3 ${
+                        subj.is_active
+                          ? "bg-cream/50 border-navy/10"
+                          : "bg-slate-50 border-slate-200 opacity-75"
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="font-bold text-navy text-base">
+                              {subj.name}
+                            </h3>
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                                subj.is_active
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-slate-200 text-slate-700"
+                              }`}
+                            >
+                              {subj.is_active ? "Active" : "Hidden"}
+                            </span>
+                          </div>
+                          <p className="text-xs text-gold font-semibold mt-0.5">
+                            {subj.category || "General"}
+                          </p>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <p className="text-lg font-bold text-navy">
+                            {formatNaira(subj.hourly_rate_ngn)}
+                            <span className="text-xs font-normal text-ink/60">
+                              /hr
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-ink/65">
+                            × {subj.weeks_per_month} wks/mo
+                          </p>
+                        </div>
+                      </div>
+
+                      {subj.description && (
+                        <p className="text-xs text-ink/75 leading-relaxed">
+                          {subj.description}
+                        </p>
+                      )}
+
+                      <div className="flex items-center justify-end gap-2 pt-2 border-t border-navy/10">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSubjectModal({
+                              id: subj.id,
+                              name: subj.name,
+                              category: subj.category || "General",
+                              description: subj.description || "",
+                              hourly_rate_ngn: subj.hourly_rate_ngn,
+                              weeks_per_month: subj.weeks_per_month,
+                              is_active: subj.is_active,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-navy/15 text-navy text-xs font-bold hover:border-gold"
+                        >
+                          <Pencil className="w-3.5 h-3.5" /> Edit
+                        </button>
+                        <button
+                          type="button"
+                          disabled={togglingSubjectId === subj.id}
+                          onClick={() => handleToggleSubjectActive(subj)}
+                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-navy/15 text-navy text-xs font-bold hover:border-gold disabled:opacity-50"
+                        >
+                          {subj.is_active ? (
+                            <>
+                              <EyeOff className="w-3.5 h-3.5" /> Hide
+                            </>
+                          ) : (
+                            <>
+                              <Eye className="w-3.5 h-3.5 text-emerald-700" />{" "}
+                              Activate
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={togglingSubjectId === subj.id}
+                          onClick={() => handleDeleteSubject(subj)}
+                          className="p-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                          title="Delete subject"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* ================= 3. STUDENT SCHEDULES SECTION ================= */}
+          {activeSection === "schedules" && (
+            <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                  <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                    Enrollment Queue
+                  </span>
+                  <h2 className="text-2xl font-bold text-navy mt-0.5">
+                    Student Schedules &amp; 1-Hour Appointments
+                  </h2>
+                  <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
+                    Review each student&apos;s class level, subjects, and slots,
+                    then click <strong>Approve &amp; Send Invoice</strong>.
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={planSearch}
+                      onChange={(e) => setPlanSearch(e.target.value)}
+                      placeholder="Search student, class, subject..."
+                      className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full sm:w-64"
+                    />
+                  </div>
+
+                  <select
+                    value={planStatusFilter}
+                    onChange={(e) => setPlanStatusFilter(e.target.value)}
+                    className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                  >
+                    <option value="all">All Statuses</option>
+                    <option value="pending">Pending Review</option>
+                    <option value="invoiced">Invoiced</option>
+                    <option value="active">Active (Paid)</option>
+                    <option value="paused">Paused</option>
+                  </select>
+                </div>
+              </div>
+
+              {plansError ? (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{plansError}</span>
+                </div>
+              ) : loading ? (
+                <div className="py-10 text-center text-sm text-navy/60">
+                  Loading student schedules...
+                </div>
+              ) : filteredStudentGroups.length === 0 ? (
+                <div className="py-10 text-center text-sm text-ink/70 bg-cream/50 rounded-2xl border border-navy/10">
+                  {studyPlans.length === 0
+                    ? "No students have submitted a subject schedule yet."
+                    : "No schedules match your current filter."}
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  {filteredStudentGroups.map((group) => (
+                    <div
+                      key={group.student_id}
+                      className="p-5 sm:p-6 rounded-2xl bg-cream/60 border border-navy/10 space-y-4"
+                    >
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-navy/10">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-lg font-bold text-navy">
+                              {group.studentName}
+                            </h3>
+                            {group.levelBadge && (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-gold/20 text-navy text-xs font-bold">
+                                <GraduationCap className="w-3.5 h-3.5 text-gold" />
+                                {group.levelBadge}
+                              </span>
+                            )}
+                            <span className="px-2.5 py-0.5 rounded-full bg-navy text-gold text-xs font-bold">
+                              {group.estMonthlyHours} hrs/mo •{" "}
+                              {formatNaira(group.estAmountNgn)}
+                            </span>
+                            {group.latestInvoice && (
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full text-xs font-bold border capitalize ${
+                                  INVOICE_STATUS_BADGES[
+                                    group.latestInvoice.status
+                                  ] || INVOICE_STATUS_BADGES.unpaid
+                                }`}
+                              >
+                                Invoice: {group.latestInvoice.status}
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs text-ink/70 mt-0.5">
+                            {group.studentEmail}
+                          </p>
+                          {group.notes && (
+                            <p className="text-xs text-navy/80 mt-2 bg-white px-3 py-1.5 rounded-lg border border-navy/10 inline-block">
+                              <strong>Goal / Notes:</strong> {group.notes}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {group.latestInvoice?.status === "paid" && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setActiveReceipt(group.latestInvoice)
+                              }
+                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100"
+                            >
+                              <Receipt className="w-4 h-4" /> Receipt
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => openInvoiceModal(group)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light transition-colors"
+                          >
+                            <Send className="w-4 h-4 text-gold" />
+                            {group.latestInvoice?.status === "unpaid"
+                              ? "Update & Resend Invoice"
+                              : "Approve & Send Invoice"}
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid md:grid-cols-2 gap-4">
+                        {group.plans.map((plan) => (
+                          <div
+                            key={plan.id}
+                            className="p-4 rounded-2xl bg-white border border-navy/10 space-y-3"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <p className="font-bold text-navy">
+                                  {plan.subject_name}
+                                </p>
+                                <p className="text-xs text-ink/70">
+                                  {plan.contacts_count}{" "}
+                                  {plan.contacts_count === 1
+                                    ? "contact"
+                                    : "contacts"}{" "}
+                                  /{" "}
+                                  {plan.frequency_type === "weekly"
+                                    ? "week"
+                                    : "month"}{" "}
+                                  •{" "}
+                                  <strong className="text-navy">
+                                    {formatNaira(plan._pricing.rate)}/hr
+                                  </strong>{" "}
+                                  ({formatNaira(plan._pricing.subtotal)}/mo)
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border capitalize ${
+                                    PLAN_STATUS_BADGES[plan.status] ||
+                                    PLAN_STATUS_BADGES.pending
+                                  }`}
+                                >
+                                  {plan.status}
+                                </span>
+                                <select
+                                  disabled={updatingPlanKey === plan.id}
+                                  value={plan.status}
+                                  onChange={(e) =>
+                                    handlePlanStatusChange(
+                                      plan,
+                                      e.target.value,
+                                      group.studentName
+                                    )
+                                  }
+                                  className="px-2 py-1 rounded-lg border border-navy/15 bg-white text-[11px] font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-50"
+                                >
+                                  <option value="pending">Pending</option>
+                                  <option value="invoiced">Invoiced</option>
+                                  <option value="active">Active</option>
+                                  <option value="paused">Pause</option>
+                                </select>
+                              </div>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              {(plan.course_appointments || []).map(
+                                (appt, idx) => (
+                                  <div
+                                    key={appt.id}
+                                    className="flex items-center justify-between text-xs px-3 py-1.5 rounded-lg bg-cream/70 border border-navy/10"
+                                  >
+                                    <span className="font-semibold text-navy">
+                                      Slot {idx + 1}:{" "}
+                                      {appt.frequency_type === "weekly"
+                                        ? `Every ${appt.day_of_week}`
+                                        : appt.appointment_date}
+                                    </span>
+                                    <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-gold">
+                                      <Clock className="w-3 h-3" />
+                                      {format12Hour(appt.start_time)} –{" "}
+                                      {format12Hour(appt.end_time)}
+                                    </span>
+                                  </div>
+                                )
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* ================= 4. INVOICES & RECEIPTS SECTION ================= */}
+          {activeSection === "invoices" && (
+            <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                  <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                    Billing &amp; Revenue
+                  </span>
+                  <h2 className="text-2xl font-bold text-navy mt-0.5">
+                    Issued Invoices &amp; Official Receipts
+                  </h2>
+                  <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
+                    Track Paystack payments, resend invoice emails, download
+                    receipts, or mark offline transfers as paid.
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={invoiceSearch}
+                      onChange={(e) => setInvoiceSearch(e.target.value)}
+                      placeholder="Search invoice, student..."
+                      className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full sm:w-60"
+                    />
+                  </div>
+                  <select
+                    value={invoiceStatusFilter}
+                    onChange={(e) => setInvoiceStatusFilter(e.target.value)}
+                    className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                  >
+                    <option value="all">All Invoices</option>
+                    <option value="unpaid">Unpaid</option>
+                    <option value="paid">Paid</option>
+                    <option value="cancelled">Cancelled</option>
+                  </select>
+                </div>
+              </div>
+
+              {billingError && (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{billingError}</span>
+                </div>
+              )}
+
+              {/* Compact Default Invoice Note Editor */}
+              <form
+                onSubmit={handleSaveDefaultNote}
+                className="p-4 rounded-2xl bg-cream/70 border border-navy/10 flex flex-col sm:flex-row gap-3 items-stretch sm:items-end"
+              >
+                <div className="flex-1">
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-navy/70 mb-1">
+                    Default Note Printed on New Invoices
+                  </label>
+                  <input
+                    type="text"
+                    value={billingSettings.default_note}
+                    onChange={(e) =>
+                      setBillingSettings((prev) => ({
+                        ...prev,
+                        default_note: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm text-navy focus:outline-none focus:border-gold"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={savingNote}
+                  className="px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light disabled:opacity-50 shrink-0"
+                >
+                  {savingNote ? "Saving..." : "Save Note"}
+                </button>
+              </form>
+
+              {filteredInvoices.length === 0 ? (
+                <div className="py-10 text-center text-sm text-ink/70 bg-cream/50 rounded-2xl border border-navy/10">
+                  {invoices.length === 0
+                    ? "No invoices issued yet. Approve a student's schedule to generate an invoice."
+                    : "No invoices match your filter."}
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
+                        <th className="py-3 pr-4">Invoice / Receipt</th>
+                        <th className="py-3 pr-4">Student</th>
+                        <th className="py-3 pr-4">Hours &amp; Amount</th>
+                        <th className="py-3 pr-4">Status</th>
+                        <th className="py-3 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-navy/5">
+                      {filteredInvoices.map((inv) => (
+                        <tr key={inv.id} className="hover:bg-cream/40">
+                          <td className="py-3.5 pr-4">
+                            <p className="font-bold text-navy font-mono text-xs">
+                              {inv.invoice_number}
+                            </p>
+                            {inv.receipt_number && (
+                              <p className="text-[11px] font-mono text-emerald-700 font-semibold">
+                                {inv.receipt_number}
+                              </p>
+                            )}
+                            <p className="text-[11px] text-ink/60">
+                              {new Date(inv.created_at).toLocaleDateString()}
+                            </p>
+                          </td>
+
+                          <td className="py-3.5 pr-4">
+                            <p className="font-bold text-navy">
+                              {inv.student_name || "Student"}
+                            </p>
+                            <p className="text-xs text-ink/65">
+                              {inv.student_email || "—"}
+                            </p>
+                          </td>
+
+                          <td className="py-3.5 pr-4">
+                            <p className="font-bold text-navy">
+                              {formatNaira(inv.amount_ngn)}
+                            </p>
+                            <p className="text-xs text-ink/65">
+                              {inv.total_hours} hrs/mo
+                            </p>
+                          </td>
+
+                          <td className="py-3.5 pr-4">
+                            <span
+                              className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold border capitalize ${
+                                INVOICE_STATUS_BADGES[inv.status] ||
+                                INVOICE_STATUS_BADGES.unpaid
+                              }`}
+                            >
+                              {inv.status}
+                            </span>
+                            {inv.payment_channel && inv.status === "paid" && (
+                              <p className="text-[11px] text-ink/60 mt-0.5">
+                                via {inv.payment_channel}
+                              </p>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 text-right">
+                            <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                              {inv.status === "paid" && (
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveReceipt(inv)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-navy text-cream text-xs font-bold hover:bg-navy-light"
+                                >
+                                  <Receipt className="w-3.5 h-3.5 text-gold" />{" "}
+                                  Receipt
+                                </button>
+                              )}
+
+                              {inv.status === "unpaid" && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={updatingInvoiceId === inv.id}
+                                    onClick={() => handleManualMarkPaid(inv)}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-50"
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" />{" "}
+                                    Mark Paid
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={updatingInvoiceId === inv.id}
+                                    onClick={() =>
+                                      handleResendInvoiceEmail(inv)
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-navy/15 text-navy text-xs font-bold hover:border-gold disabled:opacity-50"
+                                    title="Resend invoice email"
+                                  >
+                                    <Send className="w-3.5 h-3.5" /> Email
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={updatingInvoiceId === inv.id}
+                                    onClick={() => handleCancelInvoice(inv)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-700 text-xs font-bold hover:bg-rose-50 disabled:opacity-50"
+                                    title="Cancel invoice"
+                                  >
+                                    <Ban className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* ================= 5. CONTACT LEADS SECTION ================= */}
+          {activeSection === "leads" && <LeadsManager />}
+
+          {/* ================= 6. USERS & ROLES SECTION ================= */}
+          {activeSection === "users" && (
+            <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                  <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                    Access Control
+                  </span>
+                  <h2 className="text-2xl font-bold text-navy mt-0.5">
+                    Users &amp; Role Management
+                  </h2>
+                  <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
+                    Promote verified instructors to Tutor or Admin, or inspect
+                    student profiles.
+                  </p>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={userSearch}
+                      onChange={(e) => setUserSearch(e.target.value)}
+                      placeholder="Search name, email, class..."
+                      className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full sm:w-64"
+                    />
+                  </div>
+
+                  <select
+                    value={roleFilter}
+                    onChange={(e) => setRoleFilter(e.target.value)}
+                    className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                  >
+                    <option value="all">All Roles</option>
+                    <option value="student">Students</option>
+                    <option value="tutor">Tutors</option>
+                    <option value="admin">Admins</option>
+                    <option value="super_admin">Super Admins</option>
+                  </select>
+                </div>
+              </div>
+
+              {loading ? (
+                <div className="py-10 text-center text-sm text-navy/60">
+                  Loading user accounts...
+                </div>
+              ) : filteredUsers.length === 0 ? (
+                <div className="py-10 text-center text-sm text-ink/70 bg-cream/50 rounded-2xl border border-navy/10">
+                  No accounts match your search filter.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
+                        <th className="py-3 pr-4">User</th>
+                        <th className="py-3 pr-4">Class / Level</th>
+                        <th className="py-3 pr-4">Role</th>
+                        <th className="py-3 pr-4">Joined</th>
+                        <th className="py-3 text-right">Change Role</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-navy/5">
+                      {filteredUsers.map((account) => {
+                        const isSelf = account.id === user?.id;
+                        const roleKey = account.role || "student";
+                        const levelText = formatStudentLevel(
+                          account.class_level,
+                          account.exam_focus,
+                          account.curriculum_track
+                        );
+                        return (
+                          <tr key={account.id} className="hover:bg-cream/40">
+                            <td className="py-3.5 pr-4">
+                              <p className="font-bold text-navy">
+                                {account.full_name || "Unnamed User"}
+                                {isSelf && (
+                                  <span className="ml-2 text-[11px] font-semibold text-gold">
+                                    (You)
+                                  </span>
+                                )}
+                              </p>
+                              <p className="text-xs text-ink/65">
+                                {account.email ||
+                                  `ID: ${account.id.slice(0, 8)}...`}
+                              </p>
+                            </td>
+
+                            <td className="py-3.5 pr-4 text-xs text-navy/80">
+                              {levelText || "—"}
+                            </td>
+
+                            <td className="py-3.5 pr-4">
+                              <span
+                                className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold border capitalize ${
+                                  ROLE_BADGES[roleKey] || ROLE_BADGES.student
+                                }`}
+                              >
+                                {roleKey.replace("_", " ")}
+                              </span>
+                            </td>
+
+                            <td className="py-3.5 pr-4 text-xs text-ink/65">
+                              {account.created_at
+                                ? new Date(
+                                    account.created_at
+                                  ).toLocaleDateString()
+                                : "—"}
+                            </td>
+
+                            <td className="py-3.5 text-right">
+                              <select
+                                disabled={isSelf || updatingId === account.id}
+                                value={roleKey}
+                                onChange={(e) =>
+                                  handleRoleChange(account, e.target.value)
+                                }
+                                className="px-3 py-1.5 rounded-lg border border-navy/15 bg-white text-xs font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-45"
+                              >
+                                <option value="student">Student</option>
+                                <option value="tutor">Tutor</option>
+                                <option value="admin">Admin</option>
+                                {isSuperAdmin && (
+                                  <option value="super_admin">
+                                    Super Admin
+                                  </option>
+                                )}
+                              </select>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+        </main>
       </div>
 
-      {/* Feedback Banner */}
-      {feedback.text && (
-        <div
-          className={`p-4 rounded-2xl border text-sm flex items-center gap-2.5 ${
-            feedback.type === "error"
-              ? "bg-rose-50 border-rose-200 text-rose-800"
-              : "bg-emerald-50 border-emerald-200 text-emerald-800"
-          }`}
-        >
-          {feedback.type === "error" ? (
-            <AlertCircle className="w-4 h-4 shrink-0" />
-          ) : (
-            <CheckCircle2 className="w-4 h-4 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
-        </div>
-      )}
+      {/* ================= MODALS ================= */}
 
-      {/* BILLING METRICS & INVOICES PANEL */}
-      {(activeTab === "all" || activeTab === "billing") && (
-        <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-8">
-          {/* Configurable Pricing Metrics */}
-          <div className="space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-11 h-11 rounded-2xl bg-navy text-gold flex items-center justify-center shrink-0">
-                <Sliders className="w-5 h-5" />
-              </div>
+      {/* Create / Edit Subject Modal */}
+      {subjectModal && (
+        <div
+          className="fixed inset-0 z-50 bg-navy/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !savingSubject && setSubjectModal(null)}
+        >
+          <form
+            onSubmit={handleSaveSubject}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl border border-navy/10 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                  Auto-Calculation Metrics
+                  Subject &amp; Pricing Metric
                 </span>
-                <h2 className="text-2xl font-bold text-navy">
-                  Hourly Rate &amp; Billing Settings
-                </h2>
-                <p className="text-xs sm:text-sm text-ink/70">
-                  Set your standard rate per 1-hour contact session and weekly
-                  multiplier. Invoices auto-calculate from these numbers (you
-                  can still override any individual invoice total).
-                </p>
+                <h3 className="text-xl font-bold text-navy mt-1">
+                  {subjectModal.id ? "Edit Subject" : "Create New Subject"}
+                </h3>
               </div>
+              <button
+                type="button"
+                onClick={() => setSubjectModal(null)}
+                className="text-navy/50 hover:text-navy"
+              >
+                <X className="w-5 h-5" />
+              </button>
             </div>
 
-            {billingError && (
-              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start gap-2.5">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{billingError}</span>
+            <div className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                  Subject Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Mathematics, IGCSE Physics, SAT Math"
+                  value={subjectModal.name}
+                  onChange={(e) =>
+                    setSubjectModal((prev) => ({
+                      ...prev,
+                      name: e.target.value,
+                    }))
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                />
               </div>
-            )}
 
-            <form
-              onSubmit={handleSaveBillingSettings}
-              className="p-5 rounded-2xl bg-cream/70 border border-navy/10 grid md:grid-cols-12 gap-4 items-end"
-            >
-              <div className="md:col-span-3">
-                <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1.5">
-                  Rate Per 1-Hour Contact (₦)
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                    Category
+                  </label>
+                  <select
+                    value={subjectModal.category}
+                    onChange={(e) =>
+                      setSubjectModal((prev) => ({
+                        ...prev,
+                        category: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm text-navy focus:outline-none focus:border-gold"
+                  >
+                    {SUBJECT_CATEGORIES.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                    Weekly Multiplier
+                  </label>
+                  <select
+                    value={subjectModal.weeks_per_month}
+                    onChange={(e) =>
+                      setSubjectModal((prev) => ({
+                        ...prev,
+                        weeks_per_month: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-bold text-navy focus:outline-none focus:border-gold"
+                  >
+                    {[1, 2, 3, 4, 5].map((w) => (
+                      <option key={w} value={w}>
+                        {w} {w === 1 ? "week" : "weeks"} / month
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                  Price Per 1-Hour Contact (₦ NGN)
                 </label>
                 <input
                   type="number"
                   min={0}
                   step={100}
                   required
-                  value={billingSettings.hourly_rate_ngn}
+                  value={subjectModal.hourly_rate_ngn}
                   onChange={(e) =>
-                    setBillingSettings((prev) => ({
+                    setSubjectModal((prev) => ({
                       ...prev,
                       hourly_rate_ngn: e.target.value,
                     }))
                   }
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-bold text-navy focus:outline-none focus:border-gold"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-base font-bold text-navy focus:outline-none focus:border-gold"
                 />
-              </div>
-
-              <div className="md:col-span-2">
-                <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1.5">
-                  Weeks / Month
-                </label>
-                <select
-                  value={billingSettings.weeks_per_month}
-                  onChange={(e) =>
-                    setBillingSettings((prev) => ({
-                      ...prev,
-                      weeks_per_month: Number(e.target.value),
-                    }))
-                  }
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-bold text-navy focus:outline-none focus:border-gold"
-                >
-                  {[1, 2, 3, 4, 5].map((w) => (
-                    <option key={w} value={w}>
-                      {w} {w === 1 ? "week" : "weeks"}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="md:col-span-5">
-                <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1.5">
-                  Default Invoice Note
-                </label>
-                <input
-                  type="text"
-                  value={billingSettings.default_note}
-                  onChange={(e) =>
-                    setBillingSettings((prev) => ({
-                      ...prev,
-                      default_note: e.target.value,
-                    }))
-                  }
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm text-navy focus:outline-none focus:border-gold"
-                />
-              </div>
-
-              <div className="md:col-span-2">
-                <button
-                  type="submit"
-                  disabled={savingSettings}
-                  className="w-full py-2.5 px-4 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors disabled:opacity-50"
-                >
-                  {savingSettings ? "Saving..." : "Save Metrics"}
-                </button>
-              </div>
-            </form>
-          </div>
-
-          {/* All Invoices & Receipts Table */}
-          <div className="space-y-4 pt-2 border-t border-navy/10">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-              <div>
-                <h3 className="text-xl font-bold text-navy">
-                  Issued Invoices &amp; Payment Receipts
-                </h3>
-                <p className="text-xs sm:text-sm text-ink/70">
-                  Track Paystack payments, resend invoice emails, download
-                  receipts, or manually confirm offline transfers.
+                <p className="text-[11px] text-ink/60 mt-1">
+                  Example: 2 contacts/week ={" "}
+                  <strong>
+                    {2 * (Number(subjectModal.weeks_per_month) || 4)} hrs/month
+                  </strong>{" "}
+                  ={" "}
+                  <strong className="text-navy">
+                    {formatNaira(
+                      2 *
+                        (Number(subjectModal.weeks_per_month) || 4) *
+                        (Number(subjectModal.hourly_rate_ngn) || 0)
+                    )}
+                    /month
+                  </strong>
                 </p>
               </div>
 
-              <div className="flex flex-col sm:flex-row gap-3">
-                <div className="relative">
-                  <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={invoiceSearch}
-                    onChange={(e) => setInvoiceSearch(e.target.value)}
-                    placeholder="Search invoice, student..."
-                    className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full sm:w-60"
-                  />
-                </div>
-                <select
-                  value={invoiceStatusFilter}
-                  onChange={(e) => setInvoiceStatusFilter(e.target.value)}
-                  className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
-                >
-                  <option value="all">All Invoices</option>
-                  <option value="unpaid">Unpaid</option>
-                  <option value="paid">Paid</option>
-                  <option value="cancelled">Cancelled</option>
-                </select>
-              </div>
-            </div>
-
-            {filteredInvoices.length === 0 ? (
-              <div className="py-8 text-center text-sm text-ink/70 bg-cream/50 rounded-2xl border border-navy/10">
-                {invoices.length === 0
-                  ? "No invoices issued yet. Approve a student's schedule below to generate their first invoice."
-                  : "No invoices match your filter."}
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead>
-                    <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
-                      <th className="py-3 pr-4">Invoice / Receipt</th>
-                      <th className="py-3 pr-4">Student</th>
-                      <th className="py-3 pr-4">Hours &amp; Amount</th>
-                      <th className="py-3 pr-4">Status</th>
-                      <th className="py-3 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-navy/5">
-                    {filteredInvoices.map((inv) => (
-                      <tr key={inv.id} className="hover:bg-cream/40">
-                        <td className="py-3.5 pr-4">
-                          <p className="font-bold text-navy font-mono text-xs">
-                            {inv.invoice_number}
-                          </p>
-                          {inv.receipt_number && (
-                            <p className="text-[11px] font-mono text-emerald-700 font-semibold">
-                              {inv.receipt_number}
-                            </p>
-                          )}
-                          <p className="text-[11px] text-ink/60">
-                            {new Date(inv.created_at).toLocaleDateString()}
-                          </p>
-                        </td>
-
-                        <td className="py-3.5 pr-4">
-                          <p className="font-bold text-navy">
-                            {inv.student_name || "Student"}
-                          </p>
-                          <p className="text-xs text-ink/65">
-                            {inv.student_email || "—"}
-                          </p>
-                        </td>
-
-                        <td className="py-3.5 pr-4">
-                          <p className="font-bold text-navy">
-                            {formatNaira(inv.amount_ngn)}
-                          </p>
-                          <p className="text-xs text-ink/65">
-                            {inv.total_hours} hrs/mo @{" "}
-                            {formatNaira(inv.hourly_rate_ngn)}/hr
-                          </p>
-                        </td>
-
-                        <td className="py-3.5 pr-4">
-                          <span
-                            className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold border capitalize ${
-                              INVOICE_STATUS_BADGES[inv.status] ||
-                              INVOICE_STATUS_BADGES.unpaid
-                            }`}
-                          >
-                            {inv.status}
-                          </span>
-                          {inv.payment_channel && inv.status === "paid" && (
-                            <p className="text-[11px] text-ink/60 mt-0.5">
-                              via {inv.payment_channel}
-                            </p>
-                          )}
-                        </td>
-
-                        <td className="py-3.5 text-right">
-                          <div className="inline-flex flex-wrap items-center justify-end gap-2">
-                            {inv.status === "paid" && (
-                              <button
-                                type="button"
-                                onClick={() => setActiveReceipt(inv)}
-                                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-navy text-cream text-xs font-bold hover:bg-navy-light"
-                              >
-                                <Receipt className="w-3.5 h-3.5 text-gold" />{" "}
-                                Receipt
-                              </button>
-                            )}
-
-                            {inv.status === "unpaid" && (
-                              <>
-                                <button
-                                  type="button"
-                                  disabled={updatingInvoiceId === inv.id}
-                                  onClick={() => handleManualMarkPaid(inv)}
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-50"
-                                >
-                                  <CheckCircle2 className="w-3.5 h-3.5" /> Mark
-                                  Paid
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={updatingInvoiceId === inv.id}
-                                  onClick={() => handleResendInvoiceEmail(inv)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-navy/15 text-navy text-xs font-bold hover:border-gold disabled:opacity-50"
-                                  title="Resend invoice email"
-                                >
-                                  <Send className="w-3.5 h-3.5" /> Email
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={updatingInvoiceId === inv.id}
-                                  onClick={() => handleCancelInvoice(inv)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-700 text-xs font-bold hover:bg-rose-50 disabled:opacity-50"
-                                  title="Cancel invoice"
-                                >
-                                  <Ban className="w-3.5 h-3.5" />
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </section>
-      )}
-
-      {/* STUDENT STUDY PLANS & 1-HOUR APPOINTMENTS PANEL */}
-      {(activeTab === "all" || activeTab === "schedules") && (
-        <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div>
-              <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                Student Schedules
-              </span>
-              <h2 className="text-2xl font-bold text-navy mt-1">
-                Subjects &amp; 1-Hour Contact Appointments
-              </h2>
-              <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
-                Review each student&apos;s submitted subjects and click{" "}
-                <strong>Approve &amp; Send Invoice</strong> to auto-calculate
-                their fee and push it to their dashboard &amp; email.
-              </p>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3">
-              <div className="relative">
-                <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={planSearch}
-                  onChange={(e) => setPlanSearch(e.target.value)}
-                  placeholder="Search student or subject..."
-                  className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full sm:w-64"
+              <div>
+                <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                  Short Description (Optional)
+                </label>
+                <textarea
+                  rows={2}
+                  placeholder="e.g. Covers JSS1–SS3, WAEC, JAMB & IGCSE syllabus."
+                  value={subjectModal.description}
+                  onChange={(e) =>
+                    setSubjectModal((prev) => ({
+                      ...prev,
+                      description: e.target.value,
+                    }))
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm text-navy focus:outline-none focus:border-gold"
                 />
               </div>
 
-              <select
-                value={planStatusFilter}
-                onChange={(e) => setPlanStatusFilter(e.target.value)}
-                className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
-              >
-                <option value="all">All Statuses</option>
-                <option value="pending">Pending Review</option>
-                <option value="invoiced">Invoiced (Awaiting Payment)</option>
-                <option value="active">Active (Paid)</option>
-                <option value="paused">Paused</option>
-              </select>
-            </div>
-          </div>
-
-          {plansError ? (
-            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start gap-2.5">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{plansError}</span>
-            </div>
-          ) : loading ? (
-            <div className="py-10 text-center text-sm text-navy/60">
-              Loading student schedules...
-            </div>
-          ) : groupedStudentPlans.length === 0 ? (
-            <div className="py-10 text-center text-sm text-ink/70 bg-cream/50 rounded-2xl border border-navy/10">
-              {studyPlans.length === 0
-                ? "No students have submitted a subject schedule yet."
-                : "No schedules match your current filter."}
-            </div>
-          ) : (
-            <div className="space-y-5">
-              {groupedStudentPlans.map((group) => (
-                <div
-                  key={group.student_id}
-                  className="p-5 sm:p-6 rounded-2xl bg-cream/60 border border-navy/10 space-y-4"
-                >
-                  {/* Student Header */}
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-navy/10">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-lg font-bold text-navy">
-                          {group.studentName}
-                        </h3>
-                        <span className="px-2.5 py-0.5 rounded-full bg-navy text-gold text-xs font-bold">
-                          {group.plans.length}{" "}
-                          {group.plans.length === 1 ? "Subject" : "Subjects"} •{" "}
-                          {group.estMonthlyHours} hrs/mo •{" "}
-                          {formatNaira(group.estAmountNgn)}
-                        </span>
-                        {group.latestInvoice && (
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-xs font-bold border capitalize ${
-                              INVOICE_STATUS_BADGES[group.latestInvoice.status] ||
-                              INVOICE_STATUS_BADGES.unpaid
-                            }`}
-                          >
-                            Invoice: {group.latestInvoice.status} (
-                            {formatNaira(group.latestInvoice.amount_ngn)})
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs text-ink/70 mt-0.5">
-                        {group.studentEmail}
-                      </p>
-                      {group.notes && (
-                        <p className="text-xs text-navy/80 mt-2 bg-white px-3 py-1.5 rounded-lg border border-navy/10 inline-block">
-                          <strong>Goal / Notes:</strong> {group.notes}
-                        </p>
-                      )}
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      {group.latestInvoice?.status === "paid" && (
-                        <button
-                          type="button"
-                          onClick={() => setActiveReceipt(group.latestInvoice)}
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100"
-                        >
-                          <Receipt className="w-4 h-4" /> View Receipt
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => openInvoiceModal(group)}
-                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light transition-colors"
-                      >
-                        <Send className="w-4 h-4 text-gold" />
-                        {group.latestInvoice?.status === "unpaid"
-                          ? "Update & Resend Invoice"
-                          : "Approve & Send Invoice"}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Per-Subject Cards */}
-                  <div className="grid md:grid-cols-2 gap-4">
-                    {group.plans.map((plan) => (
-                      <div
-                        key={plan.id}
-                        className="p-4 rounded-2xl bg-white border border-navy/10 space-y-3"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <p className="font-bold text-navy">
-                              {plan.subject_name}
-                            </p>
-                            <p className="text-xs text-ink/70">
-                              {plan.contacts_count}{" "}
-                              {plan.contacts_count === 1
-                                ? "contact"
-                                : "contacts"}{" "}
-                              {plan.frequency_type === "weekly"
-                                ? "per week"
-                                : "per month"}{" "}
-                              • {plan.duration_minutes || 60} mins each
-                            </p>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border capitalize ${
-                                PLAN_STATUS_BADGES[plan.status] ||
-                                PLAN_STATUS_BADGES.pending
-                              }`}
-                            >
-                              {plan.status}
-                            </span>
-                            <select
-                              disabled={updatingPlanKey === plan.id}
-                              value={plan.status}
-                              onChange={(e) =>
-                                handlePlanStatusChange(
-                                  plan,
-                                  e.target.value,
-                                  group.studentName
-                                )
-                              }
-                              className="px-2 py-1 rounded-lg border border-navy/15 bg-white text-[11px] font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-50"
-                            >
-                              <option value="pending">Pending</option>
-                              <option value="invoiced">Invoiced</option>
-                              <option value="active">Active (Paid)</option>
-                              <option value="paused">Pause</option>
-                            </select>
-                          </div>
-                        </div>
-
-                        <div className="space-y-1.5">
-                          {(plan.course_appointments || []).map((appt, idx) => (
-                            <div
-                              key={appt.id}
-                              className="flex items-center justify-between text-xs px-3 py-1.5 rounded-lg bg-cream/70 border border-navy/10"
-                            >
-                              <span className="font-semibold text-navy">
-                                Session {idx + 1}:{" "}
-                                {appt.frequency_type === "weekly"
-                                  ? `Every ${appt.day_of_week}`
-                                  : appt.appointment_date}
-                              </span>
-                              <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-gold">
-                                <Clock className="w-3 h-3" />
-                                {format12Hour(appt.start_time)} –{" "}
-                                {format12Hour(appt.end_time)}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </section>
-      )}
-
-      {/* LEADS & INQUIRIES PANEL */}
-      {(activeTab === "all" || activeTab === "leads") && <LeadsManager />}
-
-      {/* USERS & ROLE MANAGEMENT PANEL */}
-      {(activeTab === "all" || activeTab === "users") && (
-        <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div>
-              <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                Access Control
-              </span>
-              <h2 className="text-2xl font-bold text-navy mt-1">
-                Users &amp; Role Management
-              </h2>
-              <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
-                Promote verified instructors to Tutor or Admin, or manage
-                student accounts.
-              </p>
-            </div>
-
-            <div className="flex flex-col sm:flex-row gap-3">
-              <div className="relative">
-                <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <label className="flex items-center gap-2.5 text-sm font-semibold text-navy cursor-pointer">
                 <input
-                  type="text"
-                  value={search}
-                  onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Search name or email..."
-                  className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full sm:w-64"
+                  type="checkbox"
+                  checked={subjectModal.is_active}
+                  onChange={(e) =>
+                    setSubjectModal((prev) => ({
+                      ...prev,
+                      is_active: e.target.checked,
+                    }))
+                  }
+                  className="w-4 h-4 accent-navy rounded"
                 />
-              </div>
+                Visible for students to register immediately
+              </label>
+            </div>
 
-              <select
-                value={roleFilter}
-                onChange={(e) => setRoleFilter(e.target.value)}
-                className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={savingSubject}
+                onClick={() => setSubjectModal(null)}
+                className="px-4 py-2.5 rounded-xl border border-navy/15 text-navy text-xs font-bold hover:border-gold"
               >
-                <option value="all">All Roles</option>
-                <option value="student">Students</option>
-                <option value="tutor">Tutors</option>
-                <option value="admin">Admins</option>
-                <option value="super_admin">Super Admins</option>
-              </select>
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingSubject}
+                className="px-5 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light disabled:opacity-50"
+              >
+                {savingSubject
+                  ? "Saving..."
+                  : subjectModal.id
+                  ? "Save Changes"
+                  : "Create Subject"}
+              </button>
             </div>
-          </div>
-
-          {loading ? (
-            <div className="py-10 text-center text-sm text-navy/60">
-              Loading user accounts...
-            </div>
-          ) : filteredUsers.length === 0 ? (
-            <div className="py-10 text-center text-sm text-ink/70 bg-cream/50 rounded-2xl border border-navy/10">
-              No accounts match your search filter.
-            </div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
-                    <th className="py-3 pr-4">User</th>
-                    <th className="py-3 pr-4">Role</th>
-                    <th className="py-3 pr-4">Joined</th>
-                    <th className="py-3 text-right">Change Role</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-navy/5">
-                  {filteredUsers.map((account) => {
-                    const isSelf = account.id === user?.id;
-                    const roleKey = account.role || "student";
-                    return (
-                      <tr key={account.id} className="hover:bg-cream/40">
-                        <td className="py-3.5 pr-4">
-                          <p className="font-bold text-navy">
-                            {account.full_name || "Unnamed User"}
-                            {isSelf && (
-                              <span className="ml-2 text-[11px] font-semibold text-gold">
-                                (You)
-                              </span>
-                            )}
-                          </p>
-                          <p className="text-xs text-ink/65">
-                            {account.email ||
-                              `ID: ${account.id.slice(0, 8)}...`}
-                          </p>
-                        </td>
-
-                        <td className="py-3.5 pr-4">
-                          <span
-                            className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold border capitalize ${
-                              ROLE_BADGES[roleKey] || ROLE_BADGES.student
-                            }`}
-                          >
-                            {roleKey.replace("_", " ")}
-                          </span>
-                        </td>
-
-                        <td className="py-3.5 pr-4 text-xs text-ink/65">
-                          {account.created_at
-                            ? new Date(account.created_at).toLocaleDateString()
-                            : "—"}
-                        </td>
-
-                        <td className="py-3.5 text-right">
-                          <select
-                            disabled={isSelf || updatingId === account.id}
-                            value={roleKey}
-                            onChange={(e) =>
-                              handleRoleChange(account, e.target.value)
-                            }
-                            className="px-3 py-1.5 rounded-lg border border-navy/15 bg-white text-xs font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-45"
-                          >
-                            <option value="student">Student</option>
-                            <option value="tutor">Tutor</option>
-                            <option value="admin">Admin</option>
-                            {isSuperAdmin && (
-                              <option value="super_admin">Super Admin</option>
-                            )}
-                          </select>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+          </form>
+        </div>
       )}
 
-      {/* OFFICIAL RECEIPT POPUP MODAL */}
+      {/* Official Receipt Popup Modal */}
       <ReceiptModal
         receipt={activeReceipt}
         onClose={() => setActiveReceipt(null)}
       />
 
-      {/* APPROVE & SEND INVOICE MODAL */}
+      {/* Approve & Send Invoice Modal (Per-Subject Auto-Calculated) */}
       {invoiceDraft && (
-        <div className="fixed inset-0 z-50 bg-navy/60 backdrop-blur-sm flex items-center justify-center p-4">
+        <div
+          className="fixed inset-0 z-50 bg-navy/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !sendingInvoice && setInvoiceDraft(null)}
+        >
           <form
             onSubmit={handleApproveAndSendInvoice}
+            onClick={(e) => e.stopPropagation()}
             className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 sm:p-7 shadow-2xl border border-navy/10 space-y-5"
           >
             <div className="flex items-start justify-between gap-3">
@@ -1521,7 +2423,10 @@ export default function SuperAdmin() {
                 <h3 className="text-xl font-bold text-navy mt-1">
                   Invoice for {invoiceDraft.studentName}
                 </h3>
-                <p className="text-xs text-ink/70">{invoiceDraft.studentEmail}</p>
+                <p className="text-xs text-ink/70">
+                  {invoiceDraft.studentEmail}
+                  {invoiceDraft.levelBadge ? ` • ${invoiceDraft.levelBadge}` : ""}
+                </p>
               </div>
               <button
                 type="button"
@@ -1532,38 +2437,35 @@ export default function SuperAdmin() {
               </button>
             </div>
 
-            {/* Schedule Breakdown */}
-            <div className="p-4 rounded-2xl bg-cream border border-navy/10 space-y-2">
+            {/* Per-Subject Line Item Breakdown */}
+            <div className="p-4 rounded-2xl bg-cream border border-navy/10 space-y-2.5">
               {invoiceDraft.items.map((item, idx) => (
                 <div
                   key={idx}
-                  className="flex items-center justify-between text-xs border-b border-navy/10 last:border-0 pb-1.5 last:pb-0"
+                  className="flex items-center justify-between text-xs border-b border-navy/10 last:border-0 pb-2 last:pb-0 gap-2"
                 >
                   <div>
                     <p className="font-bold text-navy">{item.subject_name}</p>
                     <p className="text-ink/70">
-                      {item.contacts_count} /{" "}
-                      {item.frequency_type === "weekly" ? "week" : "month"} • 1
-                      hr each
+                      {item.monthly_hours} hrs/mo ×{" "}
+                      {formatNaira(item.hourly_rate_ngn)}/hr
                     </p>
                   </div>
-                  <span className="font-bold text-navy">
-                    {item.monthly_hours} hrs/mo
+                  <span className="font-bold text-navy shrink-0">
+                    {formatNaira(item.subtotal_ngn)}
                   </span>
                 </div>
               ))}
               <div className="flex items-center justify-between pt-2 border-t border-navy/15 text-xs font-bold text-navy">
                 <span>
-                  Auto-Calculated ({invoiceDraft.totalHours} hrs ×{" "}
-                  {formatNaira(invoiceDraft.hourlyRate)}/hr)
+                  Auto-Calculated Total ({invoiceDraft.totalHours} hrs/mo)
                 </span>
-                <span className="text-gold">
+                <span className="text-gold text-sm">
                   {formatNaira(invoiceDraft.autoAmount)}
                 </span>
               </div>
             </div>
 
-            {/* Editable Final Total & Due Date */}
             <div className="grid sm:grid-cols-2 gap-4">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
@@ -1584,7 +2486,7 @@ export default function SuperAdmin() {
                   className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm font-bold text-navy focus:outline-none focus:border-gold"
                 />
                 <p className="text-[11px] text-ink/60 mt-1">
-                  Override if offering a discount or custom fee.
+                  Override only if giving a discount.
                 </p>
               </div>
 

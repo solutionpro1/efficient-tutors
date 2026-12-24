@@ -1,11 +1,23 @@
 import { useState } from "react";
-import { Link, NavLink } from "react-router-dom";
-import { Menu, X, LayoutDashboard } from "lucide-react";
+import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
+import {
+  Menu,
+  X,
+  LayoutDashboard,
+  Shield,
+  Calendar,
+  Receipt,
+  Video,
+  ClipboardCheck,
+  MessageSquare,
+  LogOut,
+  Globe,
+} from "lucide-react";
 import { useAuth } from "../lib/AuthContext";
 import { SITE } from "../data/siteContent";
 import BrandLogo from "./BrandLogo";
 
-const navLinks = [
+const publicLinks = [
   { name: "Home", path: "/", end: true },
   { name: "About", path: "/about" },
   { name: "Services", path: "/services" },
@@ -15,58 +27,196 @@ const navLinks = [
   { name: "Contact", path: "/contact" },
 ];
 
+function getInitials(name, email) {
+  const source = (name || email || "U").trim();
+  const parts = source.split(/\s+/);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase();
+}
+
 export default function Navbar() {
   const [open, setOpen] = useState(false);
-  const { user } = useAuth();
+  const { user, profile, signOut } = useAuth();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const isPortal = Boolean(user && location.pathname.startsWith("/dashboard"));
+  const role = profile?.role || "student";
+  const isAdmin = ["admin", "super_admin"].includes(role);
+  const isTutor = role === "tutor";
+
+  const roleLabel =
+    role === "super_admin"
+      ? "Super Admin"
+      : role === "admin"
+      ? "Admin"
+      : isTutor
+      ? "Tutor"
+      : "Student";
+
+  const displayName =
+    profile?.full_name || user?.email?.split("@")[0] || "Account";
+  const initials = getInitials(profile?.full_name, user?.email);
+
+  const portalHomePath = isAdmin ? "/dashboard/admin" : "/dashboard";
+  const portalCtaLabel = isAdmin
+    ? "Admin Center"
+    : isTutor
+    ? "Tutor Portal"
+    : "My Dashboard";
+
+  const portalLinks = isAdmin
+    ? [
+        { name: "Admin Center", path: "/dashboard/admin", icon: Shield },
+        { name: "Overview", path: "/dashboard", end: true, icon: LayoutDashboard },
+        { name: "Live", path: "/dashboard/live", icon: Video },
+        { name: "Quizzes", path: "/dashboard/quizzes", icon: ClipboardCheck },
+        { name: "Chat", path: "/dashboard/chat", icon: MessageSquare },
+      ]
+    : isTutor
+    ? [
+        { name: "Workspace", path: "/dashboard", end: true, icon: LayoutDashboard },
+        { name: "Live Classes", path: "/dashboard/live", icon: Video },
+        { name: "CBT Quizzes", path: "/dashboard/quizzes", icon: ClipboardCheck },
+        { name: "Tutor Chat", path: "/dashboard/chat", icon: MessageSquare },
+      ]
+    : [
+        { name: "Overview", path: "/dashboard", end: true, icon: LayoutDashboard },
+        { name: "Schedule", path: "/dashboard/study-plan", icon: Calendar },
+        { name: "Invoices", path: "/dashboard/invoices", icon: Receipt },
+        { name: "Live", path: "/dashboard/live", icon: Video },
+        { name: "Quizzes", path: "/dashboard/quizzes", icon: ClipboardCheck },
+        { name: "Chat", path: "/dashboard/chat", icon: MessageSquare },
+      ];
+
+  async function handleLogout() {
+    setOpen(false);
+    await signOut();
+    navigate("/login");
+  }
 
   return (
-    <header className="sticky top-0 z-50 bg-cream/95 backdrop-blur border-b border-navy/10">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-20 flex items-center justify-between">
+    <header className="sticky top-0 z-40 bg-cream/95 backdrop-blur border-b border-navy/10 print:hidden">
+      <div
+        className={`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 ${
+          isPortal ? "h-16" : "h-20"
+        }`}
+      >
         {/* Brand */}
         <Link
-          to="/"
+          to={isPortal ? portalHomePath : "/"}
           onClick={() => setOpen(false)}
           className="flex items-center gap-2.5 shrink-0"
         >
-          <BrandLogo size="md" />
+          <BrandLogo size={isPortal ? "sm" : "md"} />
           <div>
-            <span className="font-serif text-xl font-bold text-navy tracking-tight block leading-none">
+            <span
+              className={`font-serif font-bold text-navy tracking-tight block leading-none ${
+                isPortal ? "text-lg" : "text-xl"
+              }`}
+            >
               {SITE.brandName}
             </span>
-            <span className="text-[11px] uppercase tracking-widest text-gold font-semibold">
-              {SITE.subTagline}
+            <span className="text-[10px] uppercase tracking-widest text-gold font-semibold">
+              {isPortal ? `${roleLabel} Workspace` : SITE.subTagline}
             </span>
           </div>
         </Link>
 
-        {/* Desktop Nav */}
-        <nav className="hidden lg:flex items-center gap-7">
-          {navLinks.map((link) => (
-            <NavLink
-              key={link.path}
-              to={link.path}
-              end={link.end}
-              className={({ isActive }) =>
-                `text-sm font-medium transition-colors ${
-                  isActive
-                    ? "text-gold font-semibold"
-                    : "text-navy/80 hover:text-navy"
-                }`
-              }
-            >
-              {link.name}
-            </NavLink>
-          ))}
-        </nav>
+        {/* Desktop Center Navigation */}
+        {isPortal ? (
+          <nav className="hidden lg:flex items-center gap-1 bg-white/80 p-1 rounded-2xl border border-navy/10">
+            {portalLinks.map((item) => {
+              const Icon = item.icon;
+              return (
+                <NavLink
+                  key={item.path}
+                  to={item.path}
+                  end={item.end}
+                  className={({ isActive }) =>
+                    `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                      isActive
+                        ? "bg-navy text-cream shadow-sm"
+                        : "text-navy/75 hover:text-navy hover:bg-navy/5"
+                    }`
+                  }
+                >
+                  <Icon className="w-3.5 h-3.5 text-gold" />
+                  {item.name}
+                </NavLink>
+              );
+            })}
+          </nav>
+        ) : (
+          <nav className="hidden lg:flex items-center gap-7">
+            {publicLinks.map((link) => (
+              <NavLink
+                key={link.path}
+                to={link.path}
+                end={link.end}
+                className={({ isActive }) =>
+                  `text-sm font-medium transition-colors ${
+                    isActive
+                      ? "text-gold font-semibold"
+                      : "text-navy/80 hover:text-navy"
+                  }`
+                }
+              >
+                {link.name}
+              </NavLink>
+            ))}
+          </nav>
+        )}
 
-        {/* Desktop Auth CTA */}
-        <div className="hidden lg:flex items-center gap-3">
-          {user ? (
+        {/* Desktop Right Actions */}
+        <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+          {isPortal ? (
+            <>
+              <Link
+                to="/"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-navy/70 hover:text-navy hover:bg-navy/5 transition-colors"
+                title="View public website"
+              >
+                <Globe className="w-3.5 h-3.5" /> Site
+              </Link>
+
+              <div className="flex items-center gap-2 pl-2 pr-3 py-1 rounded-full bg-white border border-navy/10">
+                <span className="w-7 h-7 rounded-full bg-navy text-gold text-xs font-bold flex items-center justify-center">
+                  {initials}
+                </span>
+                <div className="leading-tight">
+                  <p className="text-xs font-bold text-navy max-w-[110px] truncate">
+                    {displayName}
+                  </p>
+                  <p className="text-[10px] font-semibold text-gold uppercase">
+                    {roleLabel}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="p-2 rounded-xl border border-navy/15 text-navy/75 hover:text-rose-700 hover:border-rose-200 hover:bg-rose-50 transition-colors"
+                title="Sign Out"
+                aria-label="Sign Out"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </>
+          ) : user ? (
             <Link
-              to="/dashboard"
+              to={portalHomePath}
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-navy text-cream text-sm font-semibold hover:bg-navy-light transition-colors shadow-sm"
             >
-              <LayoutDashboard className="w-4 h-4 text-gold" /> My Dashboard
+              {isAdmin ? (
+                <Shield className="w-4 h-4 text-gold" />
+              ) : (
+                <LayoutDashboard className="w-4 h-4 text-gold" />
+              )}
+              {portalCtaLabel}
             </Link>
           ) : (
             <>
@@ -101,52 +251,117 @@ export default function Navbar() {
       {/* Mobile Dropdown */}
       {open && (
         <div className="lg:hidden bg-cream border-t border-navy/10 px-4 py-5 space-y-2 shadow-lg">
-          {navLinks.map((link) => (
-            <NavLink
-              key={link.path}
-              to={link.path}
-              end={link.end}
-              onClick={() => setOpen(false)}
-              className={({ isActive }) =>
-                `block py-2 px-2 rounded-lg text-base font-medium transition-colors ${
-                  isActive
-                    ? "text-gold font-bold bg-navy/5"
-                    : "text-navy hover:text-gold"
-                }`
-              }
-            >
-              {link.name}
-            </NavLink>
-          ))}
+          {isPortal ? (
+            <>
+              {/* Signed-in User Pill */}
+              <div className="flex items-center gap-3 p-3 rounded-2xl bg-white border border-navy/10 mb-3">
+                <span className="w-9 h-9 rounded-full bg-navy text-gold text-xs font-bold flex items-center justify-center shrink-0">
+                  {initials}
+                </span>
+                <div className="min-w-0">
+                  <p className="text-sm font-bold text-navy truncate">
+                    {displayName}
+                  </p>
+                  <p className="text-[11px] font-semibold text-gold uppercase">
+                    {roleLabel} Portal
+                  </p>
+                </div>
+              </div>
 
-          <div className="pt-3 mt-2 border-t border-navy/10 flex flex-col gap-2.5">
-            {user ? (
-              <Link
-                to="/dashboard"
-                onClick={() => setOpen(false)}
-                className="inline-flex items-center justify-center gap-2 w-full py-2.5 rounded-xl bg-navy text-cream font-semibold"
-              >
-                <LayoutDashboard className="w-4 h-4 text-gold" /> My Dashboard
-              </Link>
-            ) : (
-              <>
+              {portalLinks.map((item) => {
+                const Icon = item.icon;
+                return (
+                  <NavLink
+                    key={item.path}
+                    to={item.path}
+                    end={item.end}
+                    onClick={() => setOpen(false)}
+                    className={({ isActive }) =>
+                      `flex items-center gap-2.5 py-2.5 px-3 rounded-xl text-sm font-bold transition-colors ${
+                        isActive
+                          ? "bg-navy text-cream"
+                          : "text-navy hover:bg-navy/5"
+                      }`
+                    }
+                  >
+                    <Icon className="w-4 h-4 text-gold" />
+                    {item.name}
+                  </NavLink>
+                );
+              })}
+
+              <div className="pt-3 mt-3 border-t border-navy/10 flex flex-col gap-2">
                 <Link
-                  to="/login"
+                  to="/"
                   onClick={() => setOpen(false)}
-                  className="w-full text-center py-2.5 rounded-xl border border-navy/20 text-navy font-semibold"
+                  className="inline-flex items-center justify-center gap-2 w-full py-2.5 rounded-xl border border-navy/15 bg-white text-navy text-sm font-semibold"
                 >
-                  Log In
+                  <Globe className="w-4 h-4 text-gold" /> View Public Website
                 </Link>
-                <Link
-                  to="/signup"
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="inline-flex items-center justify-center gap-2 w-full py-2.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-sm font-bold"
+                >
+                  <LogOut className="w-4 h-4" /> Sign Out
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              {publicLinks.map((link) => (
+                <NavLink
+                  key={link.path}
+                  to={link.path}
+                  end={link.end}
                   onClick={() => setOpen(false)}
-                  className="w-full text-center py-2.5 rounded-xl bg-navy text-cream font-semibold"
+                  className={({ isActive }) =>
+                    `block py-2 px-2 rounded-lg text-base font-medium transition-colors ${
+                      isActive
+                        ? "text-gold font-bold bg-navy/5"
+                        : "text-navy hover:text-gold"
+                    }`
+                  }
                 >
-                  Join a Class
-                </Link>
-              </>
-            )}
-          </div>
+                  {link.name}
+                </NavLink>
+              ))}
+
+              <div className="pt-3 mt-2 border-t border-navy/10 flex flex-col gap-2.5">
+                {user ? (
+                  <Link
+                    to={portalHomePath}
+                    onClick={() => setOpen(false)}
+                    className="inline-flex items-center justify-center gap-2 w-full py-2.5 rounded-xl bg-navy text-cream font-semibold"
+                  >
+                    {isAdmin ? (
+                      <Shield className="w-4 h-4 text-gold" />
+                    ) : (
+                      <LayoutDashboard className="w-4 h-4 text-gold" />
+                    )}
+                    {portalCtaLabel}
+                  </Link>
+                ) : (
+                  <>
+                    <Link
+                      to="/login"
+                      onClick={() => setOpen(false)}
+                      className="w-full text-center py-2.5 rounded-xl border border-navy/20 text-navy font-semibold"
+                    >
+                      Log In
+                    </Link>
+                    <Link
+                      to="/signup"
+                      onClick={() => setOpen(false)}
+                      className="w-full text-center py-2.5 rounded-xl bg-navy text-cream font-semibold"
+                    >
+                      Join a Class
+                    </Link>
+                  </>
+                )}
+              </div>
+            </>
+          )}
         </div>
       )}
     </header>
