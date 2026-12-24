@@ -15,7 +15,6 @@ import {
   Receipt,
   Sliders,
   Send,
-  Printer,
   X,
   Banknote,
   Ban,
@@ -25,6 +24,7 @@ import { supabase } from "../../lib/supabase";
 import { SITE } from "../../data/siteContent";
 import BrandLogo from "../../components/BrandLogo";
 import LeadsManager from "../../components/LeadsManager";
+import ReceiptModal from "../../components/ReceiptModal";
 
 const ROLE_BADGES = {
   super_admin: "bg-navy text-gold border-navy",
@@ -117,7 +117,7 @@ export default function SuperAdmin() {
   const [invoiceDraft, setInvoiceDraft] = useState(null);
   const [sendingInvoice, setSendingInvoice] = useState(false);
 
-  // Printable Receipt modal state
+  // Official Receipt popup modal state
   const [activeReceipt, setActiveReceipt] = useState(null);
 
   const [feedback, setFeedback] = useState({ type: "", text: "" });
@@ -233,18 +233,22 @@ export default function SuperAdmin() {
     setFeedback({ type: "", text: "" });
 
     try {
-      const rate = Math.max(0, Math.round(Number(billingSettings.hourly_rate_ngn) || 0));
-      const weeks = Math.min(5, Math.max(1, Math.round(Number(billingSettings.weeks_per_month) || 4)));
+      const rate = Math.max(
+        0,
+        Math.round(Number(billingSettings.hourly_rate_ngn) || 0)
+      );
+      const weeks = Math.min(
+        5,
+        Math.max(1, Math.round(Number(billingSettings.weeks_per_month) || 4))
+      );
 
-      const { error } = await supabase
-        .from("billing_settings")
-        .upsert({
-          id: 1,
-          hourly_rate_ngn: rate,
-          weeks_per_month: weeks,
-          default_note: billingSettings.default_note.trim(),
-          updated_at: new Date().toISOString(),
-        });
+      const { error } = await supabase.from("billing_settings").upsert({
+        id: 1,
+        hourly_rate_ngn: rate,
+        weeks_per_month: weeks,
+        default_note: billingSettings.default_note.trim(),
+        updated_at: new Date().toISOString(),
+      });
 
       if (error) throw error;
 
@@ -334,7 +338,10 @@ export default function SuperAdmin() {
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        return { emailSent: false, reason: data.error || "Email request failed." };
+        return {
+          emailSent: false,
+          reason: data.error || "Email request failed.",
+        };
       }
       return data;
     } catch (err) {
@@ -350,7 +357,10 @@ export default function SuperAdmin() {
     setFeedback({ type: "", text: "" });
 
     try {
-      const finalAmount = Math.max(0, Math.round(Number(invoiceDraft.amountNgn) || 0));
+      const finalAmount = Math.max(
+        0,
+        Math.round(Number(invoiceDraft.amountNgn) || 0)
+      );
       const invoiceNumber = generateInvoiceNumber();
       const nowIso = new Date().toISOString();
 
@@ -736,7 +746,7 @@ export default function SuperAdmin() {
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-10">
       {/* Header Banner */}
-      <section className="rounded-3xl bg-navy text-cream p-7 sm:p-10 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6 print:hidden">
+      <section className="rounded-3xl bg-navy text-cream p-7 sm:p-10 shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div className="flex items-start gap-4">
           <BrandLogo size="md" darkBg />
           <div className="space-y-1.5">
@@ -775,7 +785,7 @@ export default function SuperAdmin() {
       </section>
 
       {/* Top KPI Cards */}
-      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 print:hidden">
+      <section className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4">
         <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
           <div>
             <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
@@ -838,7 +848,7 @@ export default function SuperAdmin() {
       </section>
 
       {/* View Switcher */}
-      <div className="flex flex-wrap gap-2 print:hidden">
+      <div className="flex flex-wrap gap-2">
         {[
           { key: "all", label: "Show All Panels" },
           {
@@ -870,7 +880,7 @@ export default function SuperAdmin() {
       {/* Feedback Banner */}
       {feedback.text && (
         <div
-          className={`p-4 rounded-2xl border text-sm flex items-center gap-2.5 print:hidden ${
+          className={`p-4 rounded-2xl border text-sm flex items-center gap-2.5 ${
             feedback.type === "error"
               ? "bg-rose-50 border-rose-200 text-rose-800"
               : "bg-emerald-50 border-emerald-200 text-emerald-800"
@@ -885,122 +895,9 @@ export default function SuperAdmin() {
         </div>
       )}
 
-      {/* PRINTABLE RECEIPT VIEWER (if opened from Invoices table) */}
-      {activeReceipt && (
-        <section className="bg-white rounded-3xl border-2 border-navy/15 shadow-lg overflow-hidden print:border-0 print:shadow-none">
-          <div className="bg-navy text-cream p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <p className="text-xs uppercase tracking-widest text-gold font-bold">
-                {SITE.brandName} • Official Payment Receipt
-              </p>
-              <h2 className="text-2xl font-bold text-white mt-1">
-                {activeReceipt.receipt_number || activeReceipt.invoice_number}
-              </h2>
-              <p className="text-xs text-cream/75 mt-1">
-                Paid on{" "}
-                {activeReceipt.paid_at
-                  ? new Date(activeReceipt.paid_at).toLocaleString()
-                  : "Confirmed"}
-              </p>
-            </div>
-            <div className="flex items-center gap-2 print:hidden">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-gold text-navy text-xs font-bold hover:opacity-90"
-              >
-                <Printer className="w-4 h-4" /> Print / Save PDF
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveReceipt(null)}
-                className="p-2 rounded-xl bg-white/10 text-cream hover:bg-white/20"
-                aria-label="Close receipt"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          </div>
-
-          <div className="p-6 sm:p-8 space-y-5">
-            <div className="grid sm:grid-cols-2 gap-4 text-sm">
-              <div className="p-4 rounded-2xl bg-cream/70 border border-navy/10 space-y-1">
-                <p className="text-xs uppercase font-bold text-navy/60">Student</p>
-                <p className="font-bold text-navy">
-                  {activeReceipt.student_name || "Student"}
-                </p>
-                <p className="text-xs text-ink/70">{activeReceipt.student_email}</p>
-              </div>
-              <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-1 text-xs text-emerald-900">
-                <p className="uppercase font-bold text-emerald-800">Payment</p>
-                <p>
-                  <strong>Invoice:</strong> {activeReceipt.invoice_number}
-                </p>
-                <p>
-                  <strong>Channel:</strong>{" "}
-                  {activeReceipt.payment_channel || "paystack"}
-                </p>
-                <p className="font-mono">
-                  <strong>Ref:</strong> {activeReceipt.paystack_reference || "—"}
-                </p>
-              </div>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-navy/10 text-xs uppercase text-navy/60">
-                    <th className="py-2 pr-4">Subject &amp; 1-Hour Slots</th>
-                    <th className="py-2 pr-4">Frequency</th>
-                    <th className="py-2 text-right">Monthly Hours</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-navy/5">
-                  {(activeReceipt.items || []).map((item, idx) => (
-                    <tr key={idx}>
-                      <td className="py-3 pr-4">
-                        <p className="font-bold text-navy">{item.subject_name}</p>
-                        <div className="text-xs text-ink/70 mt-1 space-y-0.5">
-                          {(item.appointments || []).map((a, i) => (
-                            <div key={i}>
-                              {a.frequency_type === "weekly"
-                                ? `Every ${a.day_of_week}`
-                                : a.appointment_date}{" "}
-                              • {format12Hour(a.start_time)} –{" "}
-                              {format12Hour(a.end_time)}
-                            </div>
-                          ))}
-                        </div>
-                      </td>
-                      <td className="py-3 pr-4 text-xs text-ink/75">
-                        {item.contacts_count} /{" "}
-                        {item.frequency_type === "weekly" ? "week" : "month"}
-                      </td>
-                      <td className="py-3 text-right font-semibold text-navy">
-                        {item.monthly_hours} hrs
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="flex items-center justify-between pt-4 border-t border-navy/10">
-              <p className="text-xs text-ink/70">
-                {activeReceipt.total_hours} hrs/month @{" "}
-                {formatNaira(activeReceipt.hourly_rate_ngn)}/hr
-              </p>
-              <p className="text-2xl font-bold text-navy">
-                {formatNaira(activeReceipt.amount_ngn)}
-              </p>
-            </div>
-          </div>
-        </section>
-      )}
-
       {/* BILLING METRICS & INVOICES PANEL */}
       {(activeTab === "all" || activeTab === "billing") && (
-        <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-8 print:hidden">
+        <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-8">
           {/* Configurable Pricing Metrics */}
           <div className="space-y-4">
             <div className="flex items-start gap-3">
@@ -1112,7 +1009,7 @@ export default function SuperAdmin() {
                   Issued Invoices &amp; Payment Receipts
                 </h3>
                 <p className="text-xs sm:text-sm text-ink/70">
-                  Track Paystack payments, resend invoice emails, print
+                  Track Paystack payments, resend invoice emails, download
                   receipts, or manually confirm offline transfers.
                 </p>
               </div>
@@ -1269,7 +1166,7 @@ export default function SuperAdmin() {
 
       {/* STUDENT STUDY PLANS & 1-HOUR APPOINTMENTS PANEL */}
       {(activeTab === "all" || activeTab === "schedules") && (
-        <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6 print:hidden">
+        <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
               <span className="text-xs uppercase tracking-widest text-gold font-bold">
@@ -1475,15 +1372,11 @@ export default function SuperAdmin() {
       )}
 
       {/* LEADS & INQUIRIES PANEL */}
-      {(activeTab === "all" || activeTab === "leads") && (
-        <div className="print:hidden">
-          <LeadsManager />
-        </div>
-      )}
+      {(activeTab === "all" || activeTab === "leads") && <LeadsManager />}
 
       {/* USERS & ROLE MANAGEMENT PANEL */}
       {(activeTab === "all" || activeTab === "users") && (
-        <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6 print:hidden">
+        <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
               <span className="text-xs uppercase tracking-widest text-gold font-bold">
@@ -1607,9 +1500,15 @@ export default function SuperAdmin() {
         </section>
       )}
 
+      {/* OFFICIAL RECEIPT POPUP MODAL */}
+      <ReceiptModal
+        receipt={activeReceipt}
+        onClose={() => setActiveReceipt(null)}
+      />
+
       {/* APPROVE & SEND INVOICE MODAL */}
       {invoiceDraft && (
-        <div className="fixed inset-0 z-50 bg-navy/60 backdrop-blur-sm flex items-center justify-center p-4 print:hidden">
+        <div className="fixed inset-0 z-50 bg-navy/60 backdrop-blur-sm flex items-center justify-center p-4">
           <form
             onSubmit={handleApproveAndSendInvoice}
             className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 sm:p-7 shadow-2xl border border-navy/10 space-y-5"
