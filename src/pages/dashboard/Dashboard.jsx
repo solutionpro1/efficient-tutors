@@ -18,6 +18,8 @@ import {
   GraduationCap,
   Users,
   Search,
+  Layers,
+  X,
 } from "lucide-react";
 import { useAuth } from "../../lib/AuthContext";
 import { supabase } from "../../lib/supabase";
@@ -47,6 +49,25 @@ function format12Hour(timeStr = "") {
 
 function formatNaira(amount) {
   return `₦${Number(amount || 0).toLocaleString("en-NG")}`;
+}
+
+function formatDurationLabel(mins = 60) {
+  const m = Number(mins) || 60;
+  if (m === 60) return "1 hr";
+  if (m === 90) return "1 hr 30 mins";
+  if (m === 120) return "2 hrs";
+  if (m % 60 === 0) return `${m / 60} hrs`;
+  return `${m} mins`;
+}
+
+function formatSlotDuration(startTime = "", endTime = "", fallbackMins = 60) {
+  if (startTime && endTime) {
+    const [sh, sm] = startTime.slice(0, 5).split(":").map(Number);
+    const [eh, em] = endTime.slice(0, 5).split(":").map(Number);
+    const diff = eh * 60 + em - (sh * 60 + sm);
+    if (diff > 0) return formatDurationLabel(diff);
+  }
+  return formatDurationLabel(fallbackMins);
 }
 
 function formatLevelBadge(level, examFocus, track) {
@@ -82,20 +103,45 @@ const PLAN_BADGES = {
   },
 };
 
+const GROUP_STATUS_BADGES = {
+  active: {
+    label: "Active",
+    cls: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  },
+  pending_payment: {
+    label: "Payment Pending",
+    cls: "bg-amber-50 text-amber-900 border-amber-200",
+  },
+  paused: {
+    label: "Paused",
+    cls: "bg-slate-100 text-slate-600 border-slate-200",
+  },
+  cancelled: {
+    label: "Cancelled",
+    cls: "bg-rose-50 text-rose-700 border-rose-200",
+  },
+};
+
 export default function Dashboard() {
   const { user, profile, loading: authLoading = false } = useAuth();
 
-  // Student state
+  // Student multi-track state
   const [stats, setStats] = useState({ attempts: 0, bestScore: null });
   const [studyPlans, setStudyPlans] = useState([]);
+  const [groupEnrollments, setGroupEnrollments] = useState([]);
   const [invoices, setInvoices] = useState([]);
   const [activeReceipt, setActiveReceipt] = useState(null);
   const [skipSetup, setSkipSetup] = useState(false);
+  const [inlineOneOnOne, setInlineOneOnOne] = useState(false);
 
-  // Tutor / Admin active teaching schedule state
+  // Tutor / Admin active teaching state
   const [activeTeachingPlans, setActiveTeachingPlans] = useState([]);
+  const [assignedGroupClasses, setAssignedGroupClasses] = useState([]);
+  const [groupRosters, setGroupRosters] = useState([]);
   const [tutorDayFilter, setTutorDayFilter] = useState("All");
+  const [tutorTrackFilter, setTutorTrackFilter] = useState("all"); // all | one_on_one | program | general_class
   const [tutorSearch, setTutorSearch] = useState("");
+  const [rosterModalClass, setRosterModalClass] = useState(null);
 
   const [dataLoaded, setDataLoaded] = useState(false);
 
@@ -120,6 +166,7 @@ export default function Dashboard() {
       const [
         { data: attemptRows },
         { data: planRows, error: planErr },
+        { data: groupEnrollRows, error: groupErr },
         { data: invRows, error: invErr },
       ] = await Promise.all([
         supabase
@@ -129,10 +176,16 @@ export default function Dashboard() {
         supabase
           .from("student_course_plans")
           .select(
-            "id, subject_name, frequency_type, contacts_count, status, hourly_rate_ngn, weeks_per_month, curriculum_track, class_level, exam_focus, course_appointments(id, frequency_type, day_of_week, appointment_date, start_time, end_time)"
+            "id, subject_name, frequency_type, contacts_count, duration_minutes, status, hourly_rate_ngn, weeks_per_month, curriculum_track, class_level, exam_focus, course_appointments(id, frequency_type, day_of_week, appointment_date, start_time, end_time)"
           )
           .eq("student_id", user.id)
           .order("created_at", { ascending: true }),
+        supabase
+          .from("group_enrollments")
+          .select("*, group_classes(*)")
+          .eq("student_id", user.id)
+          .neq("status", "cancelled")
+          .order("enrolled_at", { ascending: false }),
         supabase
           .from("invoices")
           .select("*")
@@ -152,32 +205,94 @@ export default function Dashboard() {
 
       setStats({ attempts: attemptsList.length, bestScore: best });
       if (!planErr) setStudyPlans(planRows || []);
+      if (!groupErr) setGroupEnrollments(groupEnrollRows || []);
       if (!invErr) setInvoices(invRows || []);
-    } else {
-      // Tutor & Admin: load active/confirmed student schedules
-      const { data: activePlans, error: activeErr } = await supabase
-        .from("student_course_plans")
-        .select(
-          "id, student_id, student_name, subject_name, frequency_type, contacts_count, status, curriculum_track, class_level, exam_focus, notes, course_appointments(id, frequency_type, day_of_week, appointment_date, start_time, end_time)"
-        )
-        .in("status", ["active", "confirmed"])
-        .order("created_at", { ascending: false });
+    } else if (isTutor) {
+      // Strictly scoped to this tutor's assigned 1-on-1 plans & assigned group classes
+      const [
+        { data: assignedPlans, error: planErr },
+        { data: tutorLinks, error: linkErr },
+        { data: activeEnrollRows, error: enrollErr },
+      ] = await Promise.all([
+        supabase
+          .from("student_course_plans")
+          .select(
+            "id, student_id, student_name, subject_name, frequency_type, contacts_count, duration_minutes, status, curriculum_track, class_level, exam_focus, notes, course_appointments(id, frequency_type, day_of_week, appointment_date, start_time, end_time)"
+          )
+          .in("status", ["active", "confirmed"])
+          .eq("assigned_tutor_id", user.id)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("group_class_tutors")
+          .select("class_id, group_classes(*)")
+          .eq("tutor_id", user.id),
+        supabase
+          .from("group_enrollments")
+          .select("*")
+          .eq("status", "active")
+          .order("enrolled_at", { ascending: false }),
+      ]);
 
-      if (!activeErr) {
-        setActiveTeachingPlans(activePlans || []);
+      if (!planErr) setActiveTeachingPlans(assignedPlans || []);
+      if (!linkErr) {
+        const classesList = (tutorLinks || [])
+          .map((row) => row.group_classes)
+          .filter(Boolean);
+        setAssignedGroupClasses(classesList);
       }
+      if (!enrollErr) setGroupRosters(activeEnrollRows || []);
+    } else {
+      // Admin / Super Admin overview across all active 1-on-1 and active group classes
+      const [
+        { data: activePlans, error: planErr },
+        { data: activeClasses, error: classErr },
+        { data: activeEnrollRows, error: enrollErr },
+      ] = await Promise.all([
+        supabase
+          .from("student_course_plans")
+          .select(
+            "id, student_id, student_name, subject_name, frequency_type, contacts_count, duration_minutes, status, curriculum_track, class_level, exam_focus, notes, course_appointments(id, frequency_type, day_of_week, appointment_date, start_time, end_time)"
+          )
+          .in("status", ["active", "confirmed"])
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("group_classes")
+          .select("*")
+          .eq("is_active", true)
+          .order("created_at", { ascending: false }),
+        supabase
+          .from("group_enrollments")
+          .select("*")
+          .eq("status", "active")
+          .order("enrolled_at", { ascending: false }),
+      ]);
+
+      if (!planErr) setActiveTeachingPlans(activePlans || []);
+      if (!classErr) setAssignedGroupClasses(activeClasses || []);
+      if (!enrollErr) setGroupRosters(activeEnrollRows || []);
     }
 
     setDataLoaded(true);
-  }, [user, authLoading, isStudent]);
+  }, [user, authLoading, isStudent, isTutor]);
 
   useEffect(() => {
     loadDashboardData();
   }, [loadDashboardData]);
 
-  // Flatten active teaching appointments for Tutor schedule feed
+  // Group active enrollments by class_id for Tutor/Admin rosters
+  const rosterByClassId = useMemo(() => {
+    const map = {};
+    groupRosters.forEach((enr) => {
+      if (!map[enr.class_id]) map[enr.class_id] = [];
+      map[enr.class_id].push(enr);
+    });
+    return map;
+  }, [groupRosters]);
+
+  // Merge assigned 1-on-1 appointments + assigned Program/General Class timetable slots
   const teachingSessions = useMemo(() => {
     const rows = [];
+
     activeTeachingPlans.forEach((plan) => {
       const studentName = plan.student_name || "Enrolled Student";
       const levelBadge = formatLevelBadge(
@@ -187,18 +302,49 @@ export default function Dashboard() {
       );
       (plan.course_appointments || []).forEach((appt) => {
         rows.push({
-          id: appt.id,
-          planId: plan.id,
-          studentId: plan.student_id,
-          studentName,
+          id: `1on1-${appt.id}`,
+          trackType: "one_on_one",
+          title: plan.subject_name,
+          subtitle: studentName,
           levelBadge,
-          subjectName: plan.subject_name,
           frequencyType: appt.frequency_type,
           dayOfWeek: appt.day_of_week,
           appointmentDate: appt.appointment_date,
           startTime: appt.start_time,
           endTime: appt.end_time,
-          notes: plan.notes,
+          durationLabel: formatSlotDuration(
+            appt.start_time,
+            appt.end_time,
+            plan.duration_minutes || 60
+          ),
+          groupClass: null,
+          studentCount: 1,
+        });
+      });
+    });
+
+    assignedGroupClasses.forEach((cls) => {
+      const enrolledStudents = rosterByClassId[cls.id] || [];
+      const slots = Array.isArray(cls.schedule_slots) ? cls.schedule_slots : [];
+      slots.forEach((slot, idx) => {
+        const freq =
+          slot.frequency_type || (slot.appointment_date ? "monthly" : "weekly");
+        rows.push({
+          id: `group-${cls.id}-${idx}`,
+          trackType: cls.class_type === "general_class" ? "general_class" : "program",
+          title: cls.title,
+          subtitle: `${enrolledStudents.length} active ${
+            enrolledStudents.length === 1 ? "student" : "students"
+          }`,
+          levelBadge: (cls.target_levels || []).slice(0, 3).join(" • "),
+          frequencyType: freq,
+          dayOfWeek: slot.day_of_week,
+          appointmentDate: slot.appointment_date,
+          startTime: slot.start_time,
+          endTime: slot.end_time,
+          durationLabel: formatSlotDuration(slot.start_time, slot.end_time, 60),
+          groupClass: cls,
+          studentCount: enrolledStudents.length,
         });
       });
     });
@@ -206,11 +352,13 @@ export default function Dashboard() {
     return rows.sort((a, b) =>
       String(a.startTime || "").localeCompare(String(b.startTime || ""))
     );
-  }, [activeTeachingPlans]);
+  }, [activeTeachingPlans, assignedGroupClasses, rosterByClassId]);
 
   const filteredTeachingSessions = useMemo(() => {
     const term = tutorSearch.trim().toLowerCase();
     return teachingSessions.filter((s) => {
+      const matchesTrack =
+        tutorTrackFilter === "all" || s.trackType === tutorTrackFilter;
       const matchesDay =
         tutorDayFilter === "All" ||
         (tutorDayFilter === "Dated"
@@ -219,24 +367,24 @@ export default function Dashboard() {
 
       const matchesSearch =
         !term ||
-        s.studentName.toLowerCase().includes(term) ||
-        s.subjectName.toLowerCase().includes(term) ||
+        s.title.toLowerCase().includes(term) ||
+        s.subtitle.toLowerCase().includes(term) ||
         s.levelBadge.toLowerCase().includes(term);
 
-      return matchesDay && matchesSearch;
+      return matchesTrack && matchesDay && matchesSearch;
     });
-  }, [teachingSessions, tutorDayFilter, tutorSearch]);
+  }, [teachingSessions, tutorTrackFilter, tutorDayFilter, tutorSearch]);
 
   const tutorMetrics = useMemo(() => {
-    const uniqueStudents = new Set(
+    const uniquePrivateStudents = new Set(
       activeTeachingPlans.map((p) => p.student_id)
     ).size;
     return {
-      students: uniqueStudents,
-      subjects: activeTeachingPlans.length,
+      privateStudents: uniquePrivateStudents,
+      groupClasses: assignedGroupClasses.length,
       slots: teachingSessions.length,
     };
-  }, [activeTeachingPlans, teachingSessions]);
+  }, [activeTeachingPlans, assignedGroupClasses, teachingSessions]);
 
   if (authLoading || !dataLoaded) {
     return (
@@ -246,18 +394,51 @@ export default function Dashboard() {
     );
   }
 
-  // ==================== 1. FIRST-TIME STUDENT WIZARD ====================
-  if (isStudent && studyPlans.length === 0 && !skipSetup) {
+  // ==================== 1. FIRST-TIME STUDENT TRACK CHOOSER ====================
+  const hasAnyEnrollment =
+    studyPlans.length > 0 || groupEnrollments.length > 0;
+
+  if (isStudent && !hasAnyEnrollment && !skipSetup) {
+    if (inlineOneOnOne) {
+      return (
+        <div className="max-w-4xl mx-auto px-4 pt-6 pb-12 space-y-4">
+          <div className="rounded-2xl bg-navy text-cream px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
+            <div>
+              <p className="text-[11px] uppercase tracking-widest text-gold font-bold">
+                1-on-1 Private Tutoring Setup
+              </p>
+              <p className="text-sm text-cream/90 mt-0.5">
+                Choose your class level, subjects, sessions/week, and preferred
+                session length.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setInlineOneOnOne(false)}
+              className="text-xs font-bold text-gold hover:underline shrink-0 self-start sm:self-auto"
+            >
+              ← Choose another track
+            </button>
+          </div>
+          <StudyPlanSetup onComplete={loadDashboardData} />
+        </div>
+      );
+    }
+
     return (
-      <div className="max-w-4xl mx-auto px-4 pt-6 pb-12 space-y-4">
-        <div className="rounded-2xl bg-navy text-cream px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
-          <div>
-            <p className="text-[11px] uppercase tracking-widest text-gold font-bold">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 space-y-7">
+        <div className="rounded-3xl bg-navy text-cream p-7 sm:p-9 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <p className="text-xs uppercase tracking-widest text-gold font-bold">
               Welcome to {SITE.brandName}
             </p>
-            <p className="text-sm text-cream/90 mt-0.5">
-              Hi <strong>{firstName}</strong>! Complete the 3-step setup below
-              to pick your class level, subjects, and 1-hour appointment times.
+            <h1 className="text-2xl sm:text-3xl font-bold text-white">
+              How would you like to learn, {firstName}?
+            </h1>
+            <p className="text-xs sm:text-sm text-cream/75 max-w-xl">
+              Pick a starting track below—you can enroll in multiple tracks at
+              once (for example, a JAMB Exam Program plus a 1-on-1 Mathematics
+              tutor).
             </p>
           </div>
           <button
@@ -269,7 +450,89 @@ export default function Dashboard() {
           </button>
         </div>
 
-        <StudyPlanSetup onComplete={loadDashboardData} />
+        <div className="grid md:grid-cols-3 gap-5">
+          {/* Track 1: Exam Programs */}
+          <Link
+            to="/dashboard/programs"
+            className="group bg-white rounded-3xl border border-navy/10 p-6 shadow-sm hover:border-gold transition-all flex flex-col justify-between gap-5"
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="w-12 h-12 rounded-2xl bg-navy text-gold flex items-center justify-center">
+                  <GraduationCap className="w-6 h-6" />
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-bold uppercase">
+                  Instant Pay
+                </span>
+              </div>
+              <h2 className="text-xl font-bold text-navy group-hover:text-gold transition-colors">
+                Exam Programs
+              </h2>
+              <p className="text-xs sm:text-sm text-ink/75 leading-relaxed">
+                Join fixed-price group cohorts like our JAMB 4-Subject Bundle,
+                WAEC Intensive, or IGCSE/SAT prep with a structured timetable.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-sm font-bold text-navy group-hover:text-gold">
+              Browse Programs <ArrowRight className="w-4 h-4" />
+            </span>
+          </Link>
+
+          {/* Track 2: General Classes */}
+          <Link
+            to="/dashboard/programs"
+            className="group bg-white rounded-3xl border border-navy/10 p-6 shadow-sm hover:border-gold transition-all flex flex-col justify-between gap-5"
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="w-12 h-12 rounded-2xl bg-sky-100 text-sky-900 flex items-center justify-center">
+                  <Layers className="w-6 h-6" />
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-sky-50 text-sky-800 border border-sky-200 text-[10px] font-bold uppercase">
+                  Free &amp; Paid
+                </span>
+              </div>
+              <h2 className="text-xl font-bold text-navy group-hover:text-gold transition-colors">
+                General Classes
+              </h2>
+              <p className="text-xs sm:text-sm text-ink/75 leading-relaxed">
+                Hop into open weekend drills, subject masterclasses, and group
+                revision sessions set up by our instructors—activate instantly.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-sm font-bold text-navy group-hover:text-gold">
+              Explore General Classes <ArrowRight className="w-4 h-4" />
+            </span>
+          </Link>
+
+          {/* Track 3: 1-on-1 Private Tutoring */}
+          <button
+            type="button"
+            onClick={() => setInlineOneOnOne(true)}
+            className="group text-left bg-white rounded-3xl border border-navy/10 p-6 shadow-sm hover:border-gold transition-all flex flex-col justify-between gap-5"
+          >
+            <div className="space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="w-12 h-12 rounded-2xl bg-gold/20 text-navy flex items-center justify-center">
+                  <Calendar className="w-6 h-6" />
+                </div>
+                <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-bold uppercase">
+                  Custom Pace
+                </span>
+              </div>
+              <h2 className="text-xl font-bold text-navy group-hover:text-gold transition-colors">
+                1-on-1 Private Tutoring
+              </h2>
+              <p className="text-xs sm:text-sm text-ink/75 leading-relaxed">
+                Pick your exact subjects, sessions per week, 1 hr–2 hr duration,
+                and private appointment times with a dedicated tutor.
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1.5 text-sm font-bold text-navy group-hover:text-gold">
+              Build 1-on-1 Schedule <ArrowRight className="w-4 h-4" />
+            </span>
+          </button>
+        </div>
       </div>
     );
   }
@@ -280,7 +543,7 @@ export default function Dashboard() {
       {
         title: "Live Classrooms",
         description:
-          "Launch or join scheduled 1-hour interactive video classes right inside the browser.",
+          "Launch or join scheduled 1-on-1 or group video classes right inside the browser.",
         icon: Video,
         to: "/dashboard/live",
         cta: "Open Live Classes",
@@ -302,6 +565,10 @@ export default function Dashboard() {
         cta: "Open CBT Center",
       },
     ];
+
+    const activeRosterList = rosterModalClass
+      ? rosterByClassId[rosterModalClass.id] || []
+      : [];
 
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
@@ -325,8 +592,8 @@ export default function Dashboard() {
             </h1>
             <p className="text-xs sm:text-sm text-cream/75 max-w-xl">
               {isAdmin
-                ? "Jump into your Admin Control Center to manage subjects, pricing, approvals, and invoices—or launch a classroom below."
-                : "View your active enrolled students, check upcoming 1-hour appointment slots, and launch live sessions."}
+                ? "Jump into your Admin Control Center to manage subjects, programs, tutor assignments, and invoices—or launch a classroom below."
+                : "View your assigned 1-on-1 students and assigned Programs / General Classes, check rosters, and start live sessions."}
             </p>
           </div>
 
@@ -353,10 +620,10 @@ export default function Dashboard() {
           <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
             <div>
               <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
-                Active Students
+                {isTutor ? "Assigned 1-on-1 Students" : "Active 1-on-1 Students"}
               </p>
               <p className="text-2xl font-bold text-navy mt-1">
-                {tutorMetrics.students}
+                {tutorMetrics.privateStudents}
               </p>
             </div>
             <Users className="w-7 h-7 text-gold" />
@@ -365,19 +632,19 @@ export default function Dashboard() {
           <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
             <div>
               <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
-                Active Enrollments
+                {isTutor ? "Assigned Programs & Classes" : "Active Programs & Classes"}
               </p>
               <p className="text-2xl font-bold text-navy mt-1">
-                {tutorMetrics.subjects}
+                {tutorMetrics.groupClasses}
               </p>
             </div>
-            <BookOpen className="w-7 h-7 text-gold" />
+            <Layers className="w-7 h-7 text-gold" />
           </div>
 
           <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
             <div>
               <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
-                Scheduled 1-Hr Slots
+                Scheduled Timetable Slots
               </p>
               <p className="text-2xl font-bold text-navy mt-1">
                 {tutorMetrics.slots}
@@ -416,19 +683,20 @@ export default function Dashboard() {
           })}
         </section>
 
-        {/* Active Teaching Schedule (Paid & Confirmed Students) */}
+        {/* Unified Active Teaching Schedule (Assigned 1-on-1 + Assigned Group Classes) */}
         <section className="bg-white rounded-3xl border border-navy/10 shadow-sm p-6 sm:p-7 space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
               <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                Paid &amp; Confirmed Timetable
+                {isTutor ? "Your Assigned Timetable" : "Active Platform Timetable"}
               </span>
               <h2 className="text-xl font-bold text-navy mt-0.5">
-                Active 1-Hour Student Appointments
+                1-on-1 Appointments, Programs &amp; General Classes
               </h2>
               <p className="text-xs sm:text-sm text-ink/70">
-                Only students whose schedules are confirmed and active appear
-                here.
+                {isTutor
+                  ? "Only students and group classes explicitly assigned to you appear here."
+                  : "Merged schedule of active paid 1-on-1 appointments and open group classes."}
               </p>
             </div>
 
@@ -444,114 +712,252 @@ export default function Dashboard() {
             </div>
           </div>
 
-          {/* Day Filter Pills */}
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
-            {DAYS_FILTER.map((day) => (
-              <button
-                key={day}
-                type="button"
-                onClick={() => setTutorDayFilter(day)}
-                className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-bold transition-colors ${
-                  tutorDayFilter === day
-                    ? "bg-navy text-cream"
-                    : "bg-cream text-navy/75 border border-navy/10 hover:border-gold"
-                }`}
-              >
-                {day === "Dated" ? "Specific Dates" : day}
-              </button>
-            ))}
+          {/* Track & Day Filters */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex gap-1.5 overflow-x-auto pb-1">
+              {[
+                { key: "all", label: "All Tracks" },
+                { key: "one_on_one", label: "1-on-1" },
+                { key: "program", label: "Programs" },
+                { key: "general_class", label: "General Classes" },
+              ].map((t) => (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setTutorTrackFilter(t.key)}
+                  className={`shrink-0 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                    tutorTrackFilter === t.key
+                      ? "bg-gold text-navy"
+                      : "bg-cream text-navy/75 border border-navy/10 hover:border-gold"
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex gap-1.5 overflow-x-auto pb-1">
+              {DAYS_FILTER.map((day) => (
+                <button
+                  key={day}
+                  type="button"
+                  onClick={() => setTutorDayFilter(day)}
+                  className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-bold transition-colors ${
+                    tutorDayFilter === day
+                      ? "bg-navy text-cream"
+                      : "bg-cream text-navy/75 border border-navy/10 hover:border-gold"
+                  }`}
+                >
+                  {day === "Dated" ? "Dates" : day}
+                </button>
+              ))}
+            </div>
           </div>
 
           {filteredTeachingSessions.length === 0 ? (
             <div className="py-10 text-center text-sm text-ink/65 bg-cream/50 rounded-2xl border border-navy/10">
               {teachingSessions.length === 0
-                ? "No active paid student appointments scheduled yet."
-                : "No 1-hour appointments match your current day/search filter."}
+                ? isTutor
+                  ? "You have no assigned 1-on-1 students or group classes yet. Admin will assign your schedule shortly."
+                  : "No active student appointments or group classes scheduled yet."
+                : "No scheduled sessions match your current filter."}
             </div>
           ) : (
             <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {filteredTeachingSessions.map((session) => (
-                <div
-                  key={session.id}
-                  className="p-4 rounded-2xl bg-cream/60 border border-navy/10 space-y-2.5 flex flex-col justify-between"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="font-bold text-navy text-sm">
-                        {session.subjectName}
+              {filteredTeachingSessions.map((session) => {
+                const trackStyle =
+                  session.trackType === "program"
+                    ? { label: "Program", cls: "bg-navy text-gold" }
+                    : session.trackType === "general_class"
+                    ? {
+                        label: "General Class",
+                        cls: "bg-sky-100 text-sky-900",
+                      }
+                    : { label: "1-on-1", cls: "bg-gold/25 text-navy" };
+
+                return (
+                  <div
+                    key={session.id}
+                    className="p-4 rounded-2xl bg-cream/60 border border-navy/10 space-y-2.5 flex flex-col justify-between"
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${trackStyle.cls}`}
+                        >
+                          {trackStyle.label}
+                        </span>
+                        <span className="px-2.5 py-0.5 rounded-full bg-navy text-gold font-mono text-[11px] font-bold shrink-0">
+                          {format12Hour(session.startTime)}–
+                          {format12Hour(session.endTime)}
+                        </span>
+                      </div>
+
+                      <p className="font-bold text-navy text-sm pt-0.5">
+                        {session.title}
                       </p>
-                      <span className="px-2.5 py-0.5 rounded-full bg-navy text-gold font-mono text-[11px] font-bold shrink-0">
-                        {format12Hour(session.startTime)}–
-                        {format12Hour(session.endTime)}
-                      </span>
+
+                      <p className="text-xs font-semibold text-navy/80">
+                        {session.subtitle}
+                      </p>
+
+                      {session.levelBadge && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-navy/10 text-[11px] font-bold text-navy/80">
+                          <GraduationCap className="w-3 h-3 text-gold" />
+                          {session.levelBadge}
+                        </span>
+                      )}
                     </div>
 
-                    <p className="text-xs font-semibold text-navy/80">
-                      {session.studentName}
-                    </p>
-
-                    {session.levelBadge && (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-navy/10 text-[11px] font-bold text-navy/80">
-                        <GraduationCap className="w-3 h-3 text-gold" />
-                        {session.levelBadge}
+                    <div className="pt-2 border-t border-navy/10 flex items-center justify-between text-xs text-ink/70 gap-2">
+                      <span className="inline-flex items-center gap-1 font-semibold text-navy">
+                        <Calendar className="w-3.5 h-3.5 text-gold" />
+                        {session.frequencyType === "weekly"
+                          ? `Every ${session.dayOfWeek}`
+                          : session.appointmentDate}
                       </span>
-                    )}
-                  </div>
 
-                  <div className="pt-2 border-t border-navy/10 flex items-center justify-between text-xs text-ink/70">
-                    <span className="inline-flex items-center gap-1 font-semibold text-navy">
-                      <Calendar className="w-3.5 h-3.5 text-gold" />
-                      {session.frequencyType === "weekly"
-                        ? `Every ${session.dayOfWeek}`
-                        : session.appointmentDate}
-                    </span>
-                    <span className="text-[11px]">1 hr</span>
+                      {session.groupClass ? (
+                        <button
+                          type="button"
+                          onClick={() => setRosterModalClass(session.groupClass)}
+                          className="text-[11px] font-bold text-gold hover:underline"
+                        >
+                          Roster ({session.studentCount}) →
+                        </button>
+                      ) : (
+                        <span className="text-[11px] font-semibold">
+                          {session.durationLabel}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>
+
+        {/* Tutor / Admin Group Class Roster Modal */}
+        {rosterModalClass && (
+          <div
+            className="fixed inset-0 z-50 bg-navy/60 backdrop-blur-sm flex items-center justify-center p-4"
+            onClick={() => setRosterModalClass(null)}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="bg-white rounded-3xl max-w-xl w-full max-h-[85vh] overflow-y-auto p-6 sm:p-7 shadow-2xl border border-navy/10 space-y-4"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                    Enrolled Class Roster
+                  </span>
+                  <h3 className="text-xl font-bold text-navy mt-0.5">
+                    {rosterModalClass.title}
+                  </h3>
+                  <p className="text-xs text-ink/70">
+                    {activeRosterList.length} active{" "}
+                    {activeRosterList.length === 1 ? "student" : "students"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRosterModalClass(null)}
+                  className="text-navy/50 hover:text-navy"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {activeRosterList.length === 0 ? (
+                <div className="py-8 text-center text-sm text-ink/65 bg-cream/50 rounded-2xl border border-navy/10">
+                  No active students enrolled in this class yet.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {activeRosterList.map((enr) => (
+                    <div
+                      key={enr.id}
+                      className="p-3.5 rounded-2xl bg-cream/60 border border-navy/10 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-bold text-navy text-sm">
+                          {enr.student_name || "Student"}
+                        </p>
+                        {enr.class_level && (
+                          <span className="px-2 py-0.5 rounded-full bg-white border border-navy/10 text-[11px] font-bold text-navy">
+                            {enr.class_level}
+                          </span>
+                        )}
+                      </div>
+                      {(enr.selected_subjects || []).length > 0 && (
+                        <p className="text-xs text-ink/75">
+                          <strong>Subjects:</strong>{" "}
+                          {enr.selected_subjects.join(", ")}
+                        </p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     );
   }
 
-  // ==================== 3. STUDENT DASHBOARD ====================
-  const unpaidInvoice = invoices.find((i) => i.status === "unpaid");
+  // ==================== 3. STUDENT MULTI-TRACK DASHBOARD ====================
+  const unpaidInvoices = invoices.filter((i) => i.status === "unpaid");
+  const primaryUnpaidInvoice = unpaidInvoices[0] || null;
   const latestPaidInvoice = invoices.find((i) => i.status === "paid");
+
   const hasPaidInvoice = Boolean(latestPaidInvoice);
-  const hasActivePlan = studyPlans.some((p) => p.status === "active");
-  const isPortalUnlocked = hasPaidInvoice || hasActivePlan;
+  const hasActiveOneOnOne = studyPlans.some((p) =>
+    ["active", "confirmed"].includes(p.status)
+  );
+  const activeGroupEnrollments = groupEnrollments.filter(
+    (g) => g.status === "active"
+  );
+  const hasActiveGroup = activeGroupEnrollments.length > 0;
+  const isPortalUnlocked = hasPaidInvoice || hasActiveOneOnOne || hasActiveGroup;
 
   const studentLevelBadge = formatLevelBadge(
-    studyPlans[0]?.class_level || profile?.class_level,
-    studyPlans[0]?.exam_focus || profile?.exam_focus,
-    studyPlans[0]?.curriculum_track || profile?.curriculum_track
+    studyPlans[0]?.class_level ||
+      groupEnrollments[0]?.class_level ||
+      profile?.class_level,
+    studyPlans[0]?.exam_focus ||
+      groupEnrollments[0]?.exam_focus ||
+      profile?.exam_focus,
+    studyPlans[0]?.curriculum_track ||
+      groupEnrollments[0]?.curriculum_track ||
+      profile?.curriculum_track
   );
 
-  const stepSubmitted = studyPlans.length > 0;
+  const stepSubmitted = hasAnyEnrollment;
   const stepApproved =
-    Boolean(unpaidInvoice) ||
+    Boolean(primaryUnpaidInvoice) ||
     isPortalUnlocked ||
     studyPlans.some((p) =>
       ["invoiced", "active", "confirmed"].includes(p.status)
     );
   const stepPaid = isPortalUnlocked;
 
-  const lockedDestination = unpaidInvoice
+  const lockedDestination = primaryUnpaidInvoice
     ? "/dashboard/invoices"
-    : studyPlans.length === 0
-    ? "/dashboard/study-plan"
+    : !hasAnyEnrollment
+    ? "/dashboard/programs"
     : "/dashboard/invoices";
 
   const studentModules = [
     {
       title: "Live Classes",
       description:
-        "Join your scheduled 1-hour interactive classroom directly in your browser.",
+        "Join your scheduled 1-on-1 or group classroom directly in your browser.",
       icon: Video,
       to: isPortalUnlocked ? "/dashboard/live" : lockedDestination,
-      cta: isPortalUnlocked ? "Enter Live Class" : "Pay to Unlock",
+      cta: isPortalUnlocked ? "Enter Live Class" : "Unlock Portal",
       badge: isPortalUnlocked ? "Ready" : "Locked",
       locked: !isPortalUnlocked,
     },
@@ -561,7 +967,7 @@ export default function Dashboard() {
         "Sharpen your exam speed with timed WAEC, JAMB, IGCSE, and SAT mock tests.",
       icon: ClipboardCheck,
       to: isPortalUnlocked ? "/dashboard/quizzes" : lockedDestination,
-      cta: isPortalUnlocked ? "Start Practice" : "Pay to Unlock",
+      cta: isPortalUnlocked ? "Start Practice" : "Unlock Portal",
       badge: isPortalUnlocked ? "Timed CBT" : "Locked",
       locked: !isPortalUnlocked,
     },
@@ -571,23 +977,23 @@ export default function Dashboard() {
         "Ask questions, share assignments, and get direct feedback from your tutor.",
       icon: MessageSquare,
       to: isPortalUnlocked ? "/dashboard/chat" : lockedDestination,
-      cta: isPortalUnlocked ? "Open Chat" : "Pay to Unlock",
+      cta: isPortalUnlocked ? "Open Chat" : "Unlock Portal",
       badge: isPortalUnlocked ? "Direct" : "Locked",
       locked: !isPortalUnlocked,
     },
     {
       title: "Invoices & Receipts",
       description:
-        "View approved tuition summaries, pay securely with Paystack, and download PDF receipts.",
+        "Pay invoices securely with Paystack and download official PDF receipts anytime.",
       icon: Receipt,
       to: "/dashboard/invoices",
-      cta: unpaidInvoice ? "Pay Pending Invoice" : "View Billing",
-      badge: unpaidInvoice
-        ? `Due: ${formatNaira(unpaidInvoice.amount_ngn)}`
+      cta: primaryUnpaidInvoice ? "Pay Pending Invoice" : "View Billing",
+      badge: primaryUnpaidInvoice
+        ? `Due: ${formatNaira(primaryUnpaidInvoice.amount_ngn)}`
         : hasPaidInvoice
         ? "Paid"
         : "Billing",
-      highlight: Boolean(unpaidInvoice),
+      highlight: Boolean(primaryUnpaidInvoice),
       locked: false,
     },
   ];
@@ -613,8 +1019,8 @@ export default function Dashboard() {
           </h1>
           <p className="text-xs sm:text-sm text-cream/75 max-w-xl">
             {isPortalUnlocked
-              ? "Your tutoring schedule is active. Jump into your 1-hour live classes, CBT practice tests, or tutor chat below."
-              : "Track your enrollment status below and complete payment once your invoice arrives to unlock full portal access."}
+              ? "Your learning portal is active. Manage your Programs, General Classes, and 1-on-1 sessions right here."
+              : "Enroll in an Exam Program or General Class for instant access, or track your 1-on-1 approval below."}
           </p>
         </div>
 
@@ -629,59 +1035,62 @@ export default function Dashboard() {
             </button>
           )}
           <Link
+            to="/dashboard/programs"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 text-cream text-xs sm:text-sm font-bold hover:bg-white/20 transition-colors"
+          >
+            <Layers className="w-4 h-4 text-gold" /> Programs &amp; Classes
+          </Link>
+          <Link
             to="/dashboard/study-plan"
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 text-cream text-xs sm:text-sm font-bold hover:bg-white/20 transition-colors"
           >
             <Calendar className="w-4 h-4 text-gold" />
-            {studyPlans.length > 0 ? "Edit Schedule" : "Set Up Schedule"}
+            {studyPlans.length > 0 ? "1-on-1 Plan" : "Book 1-on-1"}
           </Link>
         </div>
       </section>
 
-      {/* Visual Enrollment Progress Tracker (Shown until Portal is Unlocked) */}
+      {/* Visual Enrollment Progress Tracker (When portal is still locked) */}
       {!isPortalUnlocked && (
         <section className="bg-white rounded-3xl border border-navy/10 shadow-sm p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <p className="text-[11px] uppercase tracking-widest text-gold font-bold">
                 Enrollment Progress
               </p>
               <h2 className="text-base sm:text-lg font-bold text-navy">
-                {unpaidInvoice
-                  ? "Step 3: Pay Your Approved Invoice to Unlock Portal"
+                {primaryUnpaidInvoice
+                  ? "Step 3: Pay Your Pending Invoice to Unlock Portal"
                   : stepSubmitted
-                  ? "Step 2: Waiting for Admin Approval & Invoice"
-                  : "Step 1: Select Your Class Level, Subjects & 1-Hour Slots"}
+                  ? "Step 2: 1-on-1 Under Review (Or Join a Program Instantly)"
+                  : "Step 1: Choose a Program, General Class, or 1-on-1 Plan"}
               </h2>
             </div>
 
-            {unpaidInvoice ? (
+            {primaryUnpaidInvoice ? (
               <Link
                 to="/dashboard/invoices"
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light shrink-0"
               >
-                Pay {formatNaira(unpaidInvoice.amount_ngn)}{" "}
+                Pay {formatNaira(primaryUnpaidInvoice.amount_ngn)}{" "}
                 <ArrowRight className="w-4 h-4 text-gold" />
               </Link>
-            ) : !stepSubmitted ? (
+            ) : (
               <Link
-                to="/dashboard/study-plan"
+                to="/dashboard/programs"
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light shrink-0"
               >
-                Start Setup <ArrowRight className="w-4 h-4 text-gold" />
+                Browse Programs &amp; Classes{" "}
+                <ArrowRight className="w-4 h-4 text-gold" />
               </Link>
-            ) : (
-              <span className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold self-start sm:self-auto">
-                <Clock className="w-3.5 h-3.5" /> Under Review
-              </span>
             )}
           </div>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
             {[
-              { num: 1, label: "Submit Schedule", done: stepSubmitted },
-              { num: 2, label: "Admin Approval", done: stepApproved },
-              { num: 3, label: "Pay Invoice", done: stepPaid },
+              { num: 1, label: "Pick Track", done: stepSubmitted },
+              { num: 2, label: "Ready to Pay", done: stepApproved },
+              { num: 3, label: "Complete Payment", done: stepPaid },
               { num: 4, label: "Portal Active", done: isPortalUnlocked },
             ].map((item) => (
               <div
@@ -710,19 +1119,43 @@ export default function Dashboard() {
         </section>
       )}
 
+      {/* Pending Invoice Alert (for already-unlocked multi-track students adding another track) */}
+      {isPortalUnlocked && primaryUnpaidInvoice && (
+        <section className="rounded-2xl bg-amber-50 border border-amber-300 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Receipt className="w-5 h-5 text-amber-800 shrink-0" />
+            <p className="text-xs sm:text-sm text-amber-950">
+              <strong>Pending Invoice:</strong>{" "}
+              {primaryUnpaidInvoice.class_title ||
+                primaryUnpaidInvoice.invoice_number}{" "}
+              ({formatNaira(primaryUnpaidInvoice.amount_ngn)}) is awaiting
+              payment.
+              {unpaidInvoices.length > 1
+                ? ` (+${unpaidInvoices.length - 1} more)`
+                : ""}
+            </p>
+          </div>
+          <Link
+            to="/dashboard/invoices"
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light shrink-0 self-start sm:self-auto"
+          >
+            Pay Now <ArrowRight className="w-3.5 h-3.5 text-gold" />
+          </Link>
+        </section>
+      )}
+
       {/* Active Paid Status Bar */}
       {isPortalUnlocked && latestPaidInvoice && (
         <section className="rounded-2xl bg-emerald-50/80 border border-emerald-200 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0" />
             <p className="text-xs sm:text-sm text-emerald-950">
-              <strong>Enrollment Active:</strong> Receipt{" "}
+              <strong>Enrollment Active:</strong> Latest receipt{" "}
               <span className="font-mono font-bold">
                 {latestPaidInvoice.receipt_number ||
                   latestPaidInvoice.invoice_number}
               </span>{" "}
-              confirmed ({formatNaira(latestPaidInvoice.amount_ngn)}). Full
-              portal access is unlocked.
+              confirmed ({formatNaira(latestPaidInvoice.amount_ngn)}).
             </p>
           </div>
           <button
@@ -735,12 +1168,24 @@ export default function Dashboard() {
         </section>
       )}
 
-      {/* Compact Stats Strip */}
-      <section className="grid grid-cols-3 gap-3 sm:gap-4">
+      {/* Compact Multi-Track Stats Strip */}
+      <section className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
         <div className="p-4 sm:p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between gap-2">
           <div>
             <p className="text-[10px] sm:text-xs uppercase tracking-wider font-bold text-navy/60">
-              Subjects
+              Programs &amp; Classes
+            </p>
+            <p className="text-xl sm:text-2xl font-bold text-navy mt-0.5">
+              {activeGroupEnrollments.length}
+            </p>
+          </div>
+          <Layers className="w-6 h-6 text-gold hidden sm:block" />
+        </div>
+
+        <div className="p-4 sm:p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between gap-2">
+          <div>
+            <p className="text-[10px] sm:text-xs uppercase tracking-wider font-bold text-navy/60">
+              1-on-1 Subjects
             </p>
             <p className="text-xl sm:text-2xl font-bold text-navy mt-0.5">
               {studyPlans.length}
@@ -774,17 +1219,139 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {/* My Subjects & 1-Hour Appointments */}
+      {/* My Programs & General Classes */}
       <section className="rounded-3xl bg-white border border-navy/10 shadow-sm p-6 sm:p-7 space-y-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-lg sm:text-xl font-bold text-navy">
-              My Subjects &amp; 1-Hour Appointments
+              My Exam Programs &amp; General Classes
+            </h2>
+            <p className="text-xs sm:text-sm text-ink/70">
+              {groupEnrollments.length > 0
+                ? "Your active and pending group programs and open classes."
+                : "Join a JAMB/WAEC exam cohort or weekend general class anytime."}
+            </p>
+          </div>
+
+          <Link
+            to="/dashboard/programs"
+            className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-gold hover:underline self-start sm:self-auto"
+          >
+            Browse Programs &amp; Classes <ArrowRight className="w-4 h-4" />
+          </Link>
+        </div>
+
+        {groupEnrollments.length === 0 ? (
+          <div className="py-7 px-4 text-center bg-cream/50 rounded-2xl border border-navy/10 space-y-3">
+            <Layers className="w-8 h-8 text-gold mx-auto" />
+            <p className="text-sm text-ink/75">
+              You haven&apos;t joined an Exam Program or General Class yet.
+            </p>
+            <Link
+              to="/dashboard/programs"
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light"
+            >
+              Explore Open Programs &amp; Classes{" "}
+              <ArrowRight className="w-4 h-4 text-gold" />
+            </Link>
+          </div>
+        ) : (
+          <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {groupEnrollments.map((enr) => {
+              const cls = enr.group_classes || {};
+              const statusBadge =
+                GROUP_STATUS_BADGES[enr.status] ||
+                GROUP_STATUS_BADGES.pending_payment;
+              const slots = Array.isArray(cls.schedule_slots)
+                ? cls.schedule_slots
+                : [];
+
+              return (
+                <div
+                  key={enr.id}
+                  className="p-4 rounded-2xl bg-cream/60 border border-navy/10 space-y-3 flex flex-col justify-between"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
+                          cls.class_type === "general_class"
+                            ? "bg-sky-100 text-sky-900"
+                            : "bg-navy text-gold"
+                        }`}
+                      >
+                        {cls.class_type === "general_class"
+                          ? "General Class"
+                          : "Exam Program"}
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${statusBadge.cls}`}
+                      >
+                        {statusBadge.label}
+                      </span>
+                    </div>
+
+                    <p className="font-bold text-navy text-sm">
+                      {cls.title || "Group Class"}
+                    </p>
+
+                    {(enr.selected_subjects || []).length > 0 && (
+                      <p className="text-xs text-ink/75">
+                        <strong>Subjects:</strong>{" "}
+                        {enr.selected_subjects.join(", ")}
+                      </p>
+                    )}
+
+                    {slots.length > 0 && (
+                      <div className="space-y-1 pt-1">
+                        {slots.map((slot, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center justify-between text-xs bg-white px-2.5 py-1.5 rounded-lg border border-navy/10"
+                          >
+                            <span className="font-semibold text-navy">
+                              {slot.frequency_type === "monthly" ||
+                              slot.appointment_date
+                                ? slot.appointment_date
+                                : `Every ${slot.day_of_week}`}
+                            </span>
+                            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-gold font-bold">
+                              <Clock className="w-3 h-3" />
+                              {format12Hour(slot.start_time)}–
+                              {format12Hour(slot.end_time)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {enr.status === "pending_payment" && (
+                    <Link
+                      to="/dashboard/invoices"
+                      className="inline-flex items-center justify-center gap-1.5 w-full py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light"
+                    >
+                      Complete Payment <ArrowRight className="w-3.5 h-3.5 text-gold" />
+                    </Link>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* My 1-on-1 Private Schedule */}
+      <section className="rounded-3xl bg-white border border-navy/10 shadow-sm p-6 sm:p-7 space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg sm:text-xl font-bold text-navy">
+              My 1-on-1 Private Appointments
             </h2>
             <p className="text-xs sm:text-sm text-ink/70">
               {studyPlans.length > 0
-                ? "Your weekly or monthly 1-hour tutoring slots."
-                : "You haven't picked your subjects or appointment times yet."}
+                ? "Your personalized 1-on-1 subjects and session slots."
+                : "Want private 1-on-1 coaching? Build a custom schedule anytime."}
             </p>
           </div>
 
@@ -792,23 +1359,22 @@ export default function Dashboard() {
             to="/dashboard/study-plan"
             className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-gold hover:underline self-start sm:self-auto"
           >
-            {studyPlans.length > 0 ? "Manage Schedule" : "Set Up Schedule"}{" "}
+            {studyPlans.length > 0 ? "Manage 1-on-1 Plan" : "Set Up 1-on-1"}{" "}
             <ArrowRight className="w-4 h-4" />
           </Link>
         </div>
 
         {studyPlans.length === 0 ? (
-          <div className="py-8 text-center bg-cream/50 rounded-2xl border border-navy/10 space-y-3">
+          <div className="py-7 px-4 text-center bg-cream/50 rounded-2xl border border-navy/10 space-y-3">
             <Calendar className="w-8 h-8 text-gold mx-auto" />
             <p className="text-sm text-ink/75">
-              Start by choosing your class level, subjects, and preferred 1-hour
-              slots.
+              No 1-on-1 private subjects scheduled yet.
             </p>
             <Link
               to="/dashboard/study-plan"
               className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light"
             >
-              Open 3-Step Schedule Builder{" "}
+              Open 1-on-1 Schedule Builder{" "}
               <ArrowRight className="w-4 h-4 text-gold" />
             </Link>
           </div>
@@ -828,9 +1394,9 @@ export default function Dashboard() {
                       </p>
                       <p className="text-xs text-ink/70">
                         {plan.contacts_count}{" "}
-                        {plan.contacts_count === 1 ? "contact" : "contacts"} /{" "}
-                        {plan.frequency_type === "weekly" ? "week" : "month"} •
-                        1 hr
+                        {plan.contacts_count === 1 ? "session" : "sessions"} /{" "}
+                        {plan.frequency_type === "weekly" ? "week" : "month"} •{" "}
+                        {formatDurationLabel(plan.duration_minutes)}
                       </p>
                     </div>
                     <span

@@ -15,6 +15,7 @@ import {
   Trash2,
   Pencil,
   Receipt,
+  Layers,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthContext";
@@ -42,6 +43,12 @@ const CURRICULUM_CONFIG = {
   },
 };
 
+const DURATION_OPTIONS = [
+  { value: 60, label: "1 hr" },
+  { value: 90, label: "1 hr 30 mins" },
+  { value: 120, label: "2 hrs" },
+];
+
 const DAYS_OF_WEEK = [
   "Monday",
   "Tuesday",
@@ -54,17 +61,29 @@ const DAYS_OF_WEEK = [
 
 const START_TIMES = [
   "08:00",
+  "08:30",
   "09:00",
+  "09:30",
   "10:00",
+  "10:30",
   "11:00",
+  "11:30",
   "12:00",
+  "12:30",
   "13:00",
+  "13:30",
   "14:00",
+  "14:30",
   "15:00",
+  "15:30",
   "16:00",
+  "16:30",
   "17:00",
+  "17:30",
   "18:00",
+  "18:30",
   "19:00",
+  "19:30",
   "20:00",
 ];
 
@@ -95,14 +114,23 @@ function formatNaira(amount) {
   return `₦${Number(amount || 0).toLocaleString("en-NG")}`;
 }
 
+function formatDurationLabel(mins = 60) {
+  const m = Number(mins) || 60;
+  if (m === 60) return "1 hr";
+  if (m === 90) return "1 hr 30 mins";
+  if (m === 120) return "2 hrs";
+  if (m % 60 === 0) return `${m / 60} hrs`;
+  return `${m} mins`;
+}
+
 function toMinutes(timeStr) {
   if (!timeStr) return 0;
   const [h, m] = timeStr.slice(0, 5).split(":").map(Number);
   return h * 60 + m;
 }
 
-function addOneHour(timeStr) {
-  const total = toMinutes(timeStr) + 60;
+function addMinutes(timeStr, mins = 60) {
+  const total = toMinutes(timeStr) + (Number(mins) || 60);
   const h = String(Math.floor(total / 60) % 24).padStart(2, "0");
   const m = String(total % 60).padStart(2, "0");
   return `${h}:${m}`;
@@ -145,13 +173,18 @@ function buildAppointments(frequencyType, count, existing = []) {
 
 function getCourseMonthlyHours(course) {
   const weeks = Number(course.weeks_per_month) || 4;
-  return course.frequency_type === "weekly"
-    ? Number(course.contacts_count) * weeks
-    : Number(course.contacts_count);
+  const sessionHours = (Number(course.duration_minutes) || 60) / 60;
+  const sessionsPerMonth =
+    course.frequency_type === "weekly"
+      ? Number(course.contacts_count) * weeks
+      : Number(course.contacts_count);
+  return Number((sessionsPerMonth * sessionHours).toFixed(2));
 }
 
 function getCourseMonthlyCost(course) {
-  return getCourseMonthlyHours(course) * (Number(course.hourly_rate_ngn) || 0);
+  return Math.round(
+    getCourseMonthlyHours(course) * (Number(course.hourly_rate_ngn) || 0)
+  );
 }
 
 function parseExamFocus(str) {
@@ -168,22 +201,18 @@ export default function StudyPlanSetup({ onComplete }) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [editing, setEditing] = useState(true);
-  const [step, setStep] = useState(1); // 1: Class Level | 2: Subjects | 3: 1-Hour Slots & Review
+  const [step, setStep] = useState(1);
 
-  // Catalog from Supabase
   const [availableSubjects, setAvailableSubjects] = useState([]);
   const [savedPlans, setSavedPlans] = useState([]);
 
-  // Step 1: Class Level & Curriculum
   const [curriculumTrack, setCurriculumTrack] = useState("nigerian");
   const [classLevel, setClassLevel] = useState("");
   const [selectedExams, setSelectedExams] = useState([]);
 
-  // Step 2: Subject catalog filters
   const [subjectSearch, setSubjectSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("All");
 
-  // Step 2 & 3: Selected courses with pricing + appointments
   const [selectedCourses, setSelectedCourses] = useState([]);
   const [notes, setNotes] = useState("");
 
@@ -243,7 +272,6 @@ export default function StudyPlanSetup({ onComplete }) {
     const plans = planRows || [];
     setSavedPlans(plans);
 
-    // Hydrate curriculum & class level from saved plans or profile
     const savedTrack =
       plans[0]?.curriculum_track || profileRow?.curriculum_track || "nigerian";
     const savedLevel = plans[0]?.class_level || profileRow?.class_level || "";
@@ -283,6 +311,7 @@ export default function StudyPlanSetup({ onComplete }) {
               catalogMatch?.weeks_per_month ?? Number(p.weeks_per_month || 4),
             frequency_type: p.frequency_type,
             contacts_count: p.contacts_count,
+            duration_minutes: Number(p.duration_minutes) || 60,
             appointments: buildAppointments(
               p.frequency_type,
               p.contacts_count,
@@ -304,7 +333,6 @@ export default function StudyPlanSetup({ onComplete }) {
     loadData();
   }, [loadData]);
 
-  // Step 1 handlers
   function handleSwitchTrack(nextTrack) {
     setCurriculumTrack(nextTrack);
     setClassLevel("");
@@ -318,7 +346,6 @@ export default function StudyPlanSetup({ onComplete }) {
     );
   }
 
-  // Step 2 handlers (Admin-created subjects only)
   const subjectCategories = useMemo(() => {
     const cats = new Set(["All"]);
     availableSubjects.forEach((s) => {
@@ -373,6 +400,7 @@ export default function StudyPlanSetup({ onComplete }) {
         weeks_per_month: Number(subjectObj.weeks_per_month || 4),
         frequency_type: "weekly",
         contacts_count: 2,
+        duration_minutes: 60,
         appointments: buildAppointments("weekly", 2),
       },
     ]);
@@ -384,7 +412,6 @@ export default function StudyPlanSetup({ onComplete }) {
     );
   }
 
-  // Step 3 handlers
   function updateCourseFrequency(subjectName, frequencyType) {
     setSelectedCourses((prev) =>
       prev.map((course) => {
@@ -422,6 +449,16 @@ export default function StudyPlanSetup({ onComplete }) {
     );
   }
 
+  function updateCourseDuration(subjectName, durationMinutes) {
+    setSelectedCourses((prev) =>
+      prev.map((course) =>
+        course.subject_name === subjectName
+          ? { ...course, duration_minutes: Number(durationMinutes) || 60 }
+          : course
+      )
+    );
+  }
+
   function updateAppointmentSlot(subjectName, index, field, value) {
     setSelectedCourses((prev) =>
       prev.map((course) => {
@@ -434,15 +471,17 @@ export default function StudyPlanSetup({ onComplete }) {
     );
   }
 
-  // Detect overlapping 1-hour slots across courses
+  // Detect any overlapping appointment windows using exact session duration
   const clashes = useMemo(() => {
     const flat = [];
     selectedCourses.forEach((course) => {
+      const dur = Number(course.duration_minutes) || 60;
       course.appointments.forEach((slot, idx) => {
         const key =
           course.frequency_type === "weekly"
             ? `weekly:${slot.day_of_week}`
             : `monthly:${slot.appointment_date}`;
+        const startMin = toMinutes(slot.start_time);
         flat.push({
           subject: course.subject_name,
           slotNum: idx + 1,
@@ -451,7 +490,8 @@ export default function StudyPlanSetup({ onComplete }) {
             course.frequency_type === "weekly"
               ? slot.day_of_week
               : slot.appointment_date,
-          startMin: toMinutes(slot.start_time),
+          startMin,
+          endMin: startMin + dur,
           startTime: slot.start_time,
         });
       });
@@ -462,10 +502,11 @@ export default function StudyPlanSetup({ onComplete }) {
       for (let j = i + 1; j < flat.length; j++) {
         if (
           flat[i].key === flat[j].key &&
-          Math.abs(flat[i].startMin - flat[j].startMin) < 60
+          flat[i].startMin < flat[j].endMin &&
+          flat[j].startMin < flat[i].endMin
         ) {
           found.push(
-            `${flat[i].subject} (Session ${flat[i].slotNum}) overlaps with ${flat[j].subject} (Session ${flat[j].slotNum}) on ${flat[i].label} at ${format12Hour(flat[i].startTime)}.`
+            `${flat[i].subject} (Session ${flat[i].slotNum}) overlaps with ${flat[j].subject} (Session ${flat[j].slotNum}) on ${flat[i].label} around ${format12Hour(flat[i].startTime)}.`
           );
         }
       }
@@ -473,7 +514,6 @@ export default function StudyPlanSetup({ onComplete }) {
     return found;
   }, [selectedCourses]);
 
-  // Live hours & NGN cost summary
   const summary = useMemo(() => {
     let totalMonthlyHours = 0;
     let totalMonthlyCost = 0;
@@ -485,12 +525,11 @@ export default function StudyPlanSetup({ onComplete }) {
 
     return {
       subjectCount: selectedCourses.length,
-      totalMonthlyHours,
-      totalMonthlyCost,
+      totalMonthlyHours: Number(totalMonthlyHours.toFixed(2)),
+      totalMonthlyCost: Math.round(totalMonthlyCost),
     };
   }, [selectedCourses]);
 
-  // Wizard step navigation with validation
   function goToStep(targetStep) {
     setError("");
     if (targetStep >= 2 && !classLevel) {
@@ -518,13 +557,13 @@ export default function StudyPlanSetup({ onComplete }) {
 
     if (selectedCourses.length === 0) {
       setStep(2);
-      setError("Select at least one subject to build your contact schedule.");
+      setError("Select at least one subject to build your session schedule.");
       return;
     }
 
     if (clashes.length > 0) {
       setError(
-        "Please resolve the overlapping 1-hour appointment times below before submitting."
+        "Please resolve the overlapping session times below before submitting."
       );
       return;
     }
@@ -554,7 +593,6 @@ export default function StudyPlanSetup({ onComplete }) {
     const studentName =
       profile?.full_name || activeUser.email?.split("@")[0] || "Student";
 
-    // Sync student's class level onto their profile (non-blocking if RLS differs)
     await supabase
       .from("profiles")
       .update({
@@ -564,7 +602,6 @@ export default function StudyPlanSetup({ onComplete }) {
       })
       .eq("id", activeUser.id);
 
-    // Replace existing plan cleanly (cascade removes old appointments)
     const { error: deleteErr } = await supabase
       .from("student_course_plans")
       .delete()
@@ -577,6 +614,8 @@ export default function StudyPlanSetup({ onComplete }) {
     }
 
     for (const course of selectedCourses) {
+      const durationMins = Number(course.duration_minutes) || 60;
+
       const { data: insertedPlan, error: planErr } = await supabase
         .from("student_course_plans")
         .insert({
@@ -591,7 +630,7 @@ export default function StudyPlanSetup({ onComplete }) {
           exam_focus: examFocusText,
           frequency_type: course.frequency_type,
           contacts_count: course.contacts_count,
-          duration_minutes: 60,
+          duration_minutes: durationMins,
           status: "pending",
           notes: notes.trim() || null,
         })
@@ -614,7 +653,7 @@ export default function StudyPlanSetup({ onComplete }) {
         appointment_date:
           course.frequency_type === "monthly" ? slot.appointment_date : null,
         start_time: slot.start_time,
-        end_time: addOneHour(slot.start_time),
+        end_time: addMinutes(slot.start_time, durationMins),
       }));
 
       const { error: apptErr } = await supabase
@@ -632,7 +671,7 @@ export default function StudyPlanSetup({ onComplete }) {
 
     setSaving(false);
     setNotice(
-      "Your class level, subjects, and 1-hour appointments have been submitted! Once approved, your invoice will appear in Invoices & Receipts."
+      "Your 1-on-1 class level, subjects, and session schedule have been submitted! Once approved, your invoice will appear in Invoices & Receipts."
     );
     await loadData();
     if (onComplete) onComplete();
@@ -641,7 +680,7 @@ export default function StudyPlanSetup({ onComplete }) {
   if (loading) {
     return (
       <div className="max-w-4xl mx-auto px-4 py-16 text-center text-sm text-navy/60">
-        Loading your study plan builder...
+        Loading your 1-on-1 study plan builder...
       </div>
     );
   }
@@ -668,39 +707,48 @@ export default function StudyPlanSetup({ onComplete }) {
             </Link>
           )}
           <h1 className="text-2xl sm:text-3xl font-bold text-navy">
-            {editing ? "Build Your Learning Schedule" : "My Study Plan"}
+            {editing ? "1-on-1 Private Study Plan" : "My 1-on-1 Study Plan"}
           </h1>
           <p className="text-xs sm:text-sm text-ink/70 mt-1">
             {editing
-              ? "Complete the 3 quick steps below. Every tutoring contact runs for 1 hour."
-              : "Your registered class level, subjects, pricing, and 1-hour appointment slots."}
+              ? "Pick your class level, subjects, sessions per week, and preferred session length (1 hr – 2 hrs)."
+              : "Your personalized 1-on-1 subjects, session lengths, pricing, and appointment slots."}
           </p>
         </div>
 
-        {!editing && (
-          <div className="flex items-center gap-2.5 self-start sm:self-auto">
-            {savedPlans.some((p) => p.status === "invoiced") && (
-              <Link
-                to="/dashboard/invoices"
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gold text-navy text-xs sm:text-sm font-bold hover:opacity-90"
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <Link
+            to="/dashboard/programs"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-navy text-xs font-bold hover:border-gold"
+          >
+            <Layers className="w-3.5 h-3.5 text-gold" /> Programs &amp; Classes
+          </Link>
+
+          {!editing && (
+            <>
+              {savedPlans.some((p) => p.status === "invoiced") && (
+                <Link
+                  to="/dashboard/invoices"
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gold text-navy text-xs sm:text-sm font-bold hover:opacity-90"
+                >
+                  <Receipt className="w-4 h-4" /> Pay Invoice
+                </Link>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditing(true);
+                  setStep(1);
+                  setNotice("");
+                  setError("");
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light transition-colors"
               >
-                <Receipt className="w-4 h-4" /> Pay Invoice
-              </Link>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                setEditing(true);
-                setStep(1);
-                setNotice("");
-                setError("");
-              }}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light transition-colors"
-            >
-              <Pencil className="w-3.5 h-3.5 text-gold" /> Edit Schedule
-            </button>
-          </div>
-        )}
+                <Pencil className="w-3.5 h-3.5 text-gold" /> Edit Schedule
+              </button>
+            </>
+          )}
+        </div>
       </div>
 
       {/* Feedback Banners */}
@@ -721,7 +769,6 @@ export default function StudyPlanSetup({ onComplete }) {
       {/* ================= READ-ONLY SAVED PLAN VIEW ================= */}
       {!editing && savedPlans.length > 0 && (
         <div className="space-y-6">
-          {/* Summary Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="bg-white p-5 rounded-2xl border border-navy/10 shadow-sm">
               <p className="text-[11px] uppercase tracking-wider text-navy/60 font-bold">
@@ -739,7 +786,7 @@ export default function StudyPlanSetup({ onComplete }) {
 
             <div className="bg-white p-5 rounded-2xl border border-navy/10 shadow-sm">
               <p className="text-[11px] uppercase tracking-wider text-navy/60 font-bold">
-                Subjects &amp; Contact Hours
+                Subjects &amp; Monthly Hours
               </p>
               <p className="text-xl font-bold text-navy mt-1">
                 {savedPlans.length}{" "}
@@ -747,7 +794,7 @@ export default function StudyPlanSetup({ onComplete }) {
                 {summary.totalMonthlyHours} hrs/mo
               </p>
               <p className="text-xs text-ink/60 mt-0.5">
-                1 hour per scheduled session
+                Flexible 1-on-1 private sessions
               </p>
             </div>
 
@@ -764,11 +811,9 @@ export default function StudyPlanSetup({ onComplete }) {
             </div>
           </div>
 
-          {/* Subject Cards */}
           <div className="grid md:grid-cols-2 gap-5">
             {savedPlans.map((plan) => {
-              const badge =
-                STATUS_BADGES[plan.status] || STATUS_BADGES.pending;
+              const badge = STATUS_BADGES[plan.status] || STATUS_BADGES.pending;
               const monthlyHours = getCourseMonthlyHours(plan);
               const monthlyCost = getCourseMonthlyCost(plan);
 
@@ -784,8 +829,9 @@ export default function StudyPlanSetup({ onComplete }) {
                       </h2>
                       <p className="text-xs text-ink/70 mt-0.5">
                         {plan.contacts_count}{" "}
-                        {plan.contacts_count === 1 ? "contact" : "contacts"} /{" "}
+                        {plan.contacts_count === 1 ? "session" : "sessions"} /{" "}
                         {plan.frequency_type === "weekly" ? "week" : "month"} •{" "}
+                        {formatDurationLabel(plan.duration_minutes)} each •{" "}
                         {monthlyHours} hrs/mo
                       </p>
                       {Number(plan.hourly_rate_ngn) > 0 && (
@@ -811,7 +857,7 @@ export default function StudyPlanSetup({ onComplete }) {
                         className="flex items-center justify-between px-3.5 py-2 rounded-xl bg-cream border border-navy/10 text-xs"
                       >
                         <span className="font-semibold text-navy">
-                          Slot {idx + 1}:{" "}
+                          Session {idx + 1}:{" "}
                           {appt.frequency_type === "weekly"
                             ? `Every ${appt.day_of_week}`
                             : appt.appointment_date}
@@ -834,13 +880,12 @@ export default function StudyPlanSetup({ onComplete }) {
       {/* ================= 3-STEP GUIDED WIZARD ================= */}
       {editing && (
         <form onSubmit={handleSavePlan} className="space-y-6">
-          {/* Notice when editing an existing plan */}
           {hasInvoicedOrActive && (
             <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
               <AlertCircle className="w-4 h-4 shrink-0" />
               <span>
-                Note: Submitting a modified schedule sends it back to Admin for
-                updated approval and billing.
+                Note: Submitting a modified 1-on-1 schedule sends it back to
+                Admin for updated approval and billing.
               </span>
             </div>
           )}
@@ -851,7 +896,7 @@ export default function StudyPlanSetup({ onComplete }) {
               {[
                 { num: 1, label: "Class & Exam", icon: GraduationCap },
                 { num: 2, label: "Subjects", icon: BookOpen },
-                { num: 3, label: "1-Hr Slots", icon: Calendar },
+                { num: 3, label: "Sessions & Time", icon: Calendar },
               ].map((s) => {
                 const Icon = s.icon;
                 const isActive = step === s.num;
@@ -906,7 +951,6 @@ export default function StudyPlanSetup({ onComplete }) {
                 </p>
               </div>
 
-              {/* Curriculum Track Toggle */}
               <div className="grid sm:grid-cols-2 gap-3">
                 {[
                   { key: "nigerian", icon: GraduationCap },
@@ -927,9 +971,7 @@ export default function StudyPlanSetup({ onComplete }) {
                     >
                       <div
                         className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                          active
-                            ? "bg-gold text-navy"
-                            : "bg-navy/10 text-navy"
+                          active ? "bg-gold text-navy" : "bg-navy/10 text-navy"
                         }`}
                       >
                         <Icon className="w-5 h-5" />
@@ -949,7 +991,6 @@ export default function StudyPlanSetup({ onComplete }) {
                 })}
               </div>
 
-              {/* Class / Grade Picker */}
               <div className="space-y-2.5">
                 <label className="block text-xs font-bold uppercase tracking-wider text-navy/70">
                   {curriculumTrack === "international"
@@ -981,7 +1022,6 @@ export default function StudyPlanSetup({ onComplete }) {
                 </div>
               </div>
 
-              {/* Optional Exam Focus Pills */}
               <div className="space-y-2.5">
                 <label className="block text-xs font-bold uppercase tracking-wider text-navy/70">
                   Target Exam / Focus (Optional — select all that apply)
@@ -1008,7 +1048,6 @@ export default function StudyPlanSetup({ onComplete }) {
                 </div>
               </div>
 
-              {/* Step 1 Footer */}
               <div className="flex items-center justify-between pt-4 border-t border-navy/10">
                 {savedPlans.length > 0 ? (
                   <button
@@ -1029,7 +1068,8 @@ export default function StudyPlanSetup({ onComplete }) {
                   onClick={() => goToStep(2)}
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors"
                 >
-                  Continue to Subjects <ArrowRight className="w-4 h-4 text-gold" />
+                  Continue to Subjects{" "}
+                  <ArrowRight className="w-4 h-4 text-gold" />
                 </button>
               </div>
             </section>
@@ -1047,8 +1087,9 @@ export default function StudyPlanSetup({ onComplete }) {
                     Select Your Subjects
                   </h2>
                   <p className="text-xs sm:text-sm text-ink/70 mt-1">
-                    Each subject shows its official rate per 1-hour session in
-                    NGN (₦). Tap to add or remove.
+                    Each subject shows its official hourly rate in NGN (₦). You
+                    will choose your sessions/week and duration in the next
+                    step.
                   </p>
                 </div>
                 <span className="px-3 py-1.5 rounded-full bg-navy text-gold text-xs font-bold self-start shrink-0">
@@ -1064,13 +1105,18 @@ export default function StudyPlanSetup({ onComplete }) {
                   </h3>
                   <p className="text-xs sm:text-sm text-ink/70 max-w-md mx-auto">
                     Our admin team is currently setting up available subjects
-                    and pricing. Please check back shortly or reach out to
-                    support.
+                    and pricing. Please check back shortly or browse our open{" "}
+                    <Link
+                      to="/dashboard/programs"
+                      className="font-bold text-navy underline"
+                    >
+                      Programs &amp; General Classes
+                    </Link>
+                    .
                   </p>
                 </div>
               ) : (
                 <>
-                  {/* Search & Category Filter */}
                   <div className="flex flex-col sm:flex-row gap-3">
                     <div className="relative flex-1">
                       <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -1098,7 +1144,6 @@ export default function StudyPlanSetup({ onComplete }) {
                     )}
                   </div>
 
-                  {/* Subject Cards Grid */}
                   {filteredSubjects.length === 0 ? (
                     <div className="py-8 text-center text-sm text-ink/65 bg-cream/40 rounded-2xl border border-navy/10">
                       No subjects match &ldquo;{subjectSearch}&rdquo;.
@@ -1169,7 +1214,7 @@ export default function StudyPlanSetup({ onComplete }) {
                                   isSelected ? "text-cream/75" : "text-ink/65"
                                 }
                               >
-                                1-hr contact rate
+                                Hourly rate
                               </span>
                               <span
                                 className={`font-bold text-sm ${
@@ -1187,7 +1232,6 @@ export default function StudyPlanSetup({ onComplete }) {
                 </>
               )}
 
-              {/* Step 2 Footer */}
               <div className="flex items-center justify-between gap-3 pt-4 border-t border-navy/10">
                 <button
                   type="button"
@@ -1203,14 +1247,14 @@ export default function StudyPlanSetup({ onComplete }) {
                   onClick={() => goToStep(3)}
                   className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors disabled:opacity-45"
                 >
-                  Schedule 1-Hour Slots{" "}
+                  Set Sessions &amp; Duration{" "}
                   <ArrowRight className="w-4 h-4 text-gold" />
                 </button>
               </div>
             </section>
           )}
 
-          {/* ---------- STEP 3: 1-HOUR APPOINTMENTS & REVIEW ---------- */}
+          {/* ---------- STEP 3: SESSIONS / WEEK, DURATION & SLOTS ---------- */}
           {step === 3 && (
             <div className="space-y-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-white px-6 py-4 rounded-2xl border border-navy/10">
@@ -1219,7 +1263,7 @@ export default function StudyPlanSetup({ onComplete }) {
                     Step 3 of 3 • {levelDisplay}
                   </span>
                   <h2 className="text-lg font-bold text-navy">
-                    Book Your 1-Hour Contact Appointments
+                    Choose Sessions / Week, Duration &amp; Times
                   </h2>
                 </div>
                 <button
@@ -1232,8 +1276,8 @@ export default function StudyPlanSetup({ onComplete }) {
               </div>
 
               {selectedCourses.map((course) => {
-                const maxContacts =
-                  course.frequency_type === "weekly" ? 5 : 12;
+                const maxSessions = course.frequency_type === "weekly" ? 5 : 12;
+                const durationMins = Number(course.duration_minutes) || 60;
                 const monthlyHours = getCourseMonthlyHours(course);
                 const monthlyCost = getCourseMonthlyCost(course);
 
@@ -1250,6 +1294,7 @@ export default function StudyPlanSetup({ onComplete }) {
                         </h3>
                         <p className="text-xs text-ink/70 mt-0.5">
                           {formatNaira(course.hourly_rate_ngn)}/hr •{" "}
+                          {formatDurationLabel(durationMins)}/session •{" "}
                           {monthlyHours} hrs/month →{" "}
                           <strong className="text-navy">
                             {formatNaira(monthlyCost)}/month
@@ -1266,16 +1311,16 @@ export default function StudyPlanSetup({ onComplete }) {
                       </button>
                     </div>
 
-                    {/* Frequency & Count */}
-                    <div className="grid sm:grid-cols-2 gap-4">
+                    {/* Schedule Type, Sessions/Week & Flexible Session Duration */}
+                    <div className="grid md:grid-cols-3 gap-4">
                       <div>
                         <label className="block text-[11px] font-bold uppercase tracking-wider text-navy/70 mb-1.5">
-                          Schedule Type
+                          Schedule Pattern
                         </label>
-                        <div className="grid grid-cols-2 gap-2">
+                        <div className="grid grid-cols-2 gap-1.5">
                           {[
-                            { value: "weekly", label: "Weekly Recurring" },
-                            { value: "monthly", label: "Monthly Dates" },
+                            { value: "weekly", label: "Weekly" },
+                            { value: "monthly", label: "Monthly" },
                           ].map((opt) => (
                             <button
                               key={opt.value}
@@ -1286,7 +1331,7 @@ export default function StudyPlanSetup({ onComplete }) {
                                   opt.value
                                 )
                               }
-                              className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-colors ${
+                              className={`py-2.5 px-2.5 rounded-xl text-xs font-bold border transition-colors ${
                                 course.frequency_type === opt.value
                                   ? "bg-navy text-cream border-navy"
                                   : "bg-cream/60 text-navy border-navy/15 hover:border-gold"
@@ -1300,10 +1345,9 @@ export default function StudyPlanSetup({ onComplete }) {
 
                       <div>
                         <label className="block text-[11px] font-bold uppercase tracking-wider text-navy/70 mb-1.5">
-                          Sessions{" "}
                           {course.frequency_type === "weekly"
-                            ? "Per Week"
-                            : "Per Month"}
+                            ? "Sessions / Week"
+                            : "Sessions / Month"}
                         </label>
                         <select
                           value={course.contacts_count}
@@ -1316,25 +1360,52 @@ export default function StudyPlanSetup({ onComplete }) {
                           className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
                         >
                           {Array.from(
-                            { length: maxContacts },
+                            { length: maxSessions },
                             (_, i) => i + 1
                           ).map((n) => (
                             <option key={n} value={n}>
                               {n} {n === 1 ? "session" : "sessions"}{" "}
                               {course.frequency_type === "weekly"
                                 ? "/ week"
-                                : "/ month"}{" "}
-                              ({n} {n === 1 ? "hr" : "hrs"})
+                                : "/ month"}
                             </option>
                           ))}
                         </select>
                       </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold uppercase tracking-wider text-navy/70 mb-1.5">
+                          Duration / Session
+                        </label>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {DURATION_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              onClick={() =>
+                                updateCourseDuration(
+                                  course.subject_name,
+                                  opt.value
+                                )
+                              }
+                              className={`py-2.5 px-1.5 rounded-xl text-[11px] font-bold border transition-colors ${
+                                durationMins === opt.value
+                                  ? "bg-gold text-navy border-gold"
+                                  : "bg-cream/60 text-navy border-navy/15 hover:border-gold"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
                     </div>
 
-                    {/* 1-Hour Slots */}
+                    {/* Appointment Slots */}
                     <div className="space-y-2.5">
                       <p className="text-[11px] font-bold uppercase tracking-wider text-navy/70">
-                        1-Hour Appointment Slots
+                        Preferred Appointment Slots (
+                        {formatDurationLabel(durationMins)} Each)
                       </p>
 
                       {course.appointments.map((slot, idx) => (
@@ -1413,7 +1484,9 @@ export default function StudyPlanSetup({ onComplete }) {
                             <span className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white border border-navy/10 font-mono text-xs font-bold text-navy">
                               <Clock className="w-3.5 h-3.5 text-gold" />
                               {format12Hour(slot.start_time)} –{" "}
-                              {format12Hour(addOneHour(slot.start_time))}
+                              {format12Hour(
+                                addMinutes(slot.start_time, durationMins)
+                              )}
                             </span>
                           </div>
                         </div>
@@ -1467,7 +1540,7 @@ export default function StudyPlanSetup({ onComplete }) {
                     <p className="text-xs text-cream/75">
                       {levelDisplay} • {summary.subjectCount}{" "}
                       {summary.subjectCount === 1 ? "Subject" : "Subjects"} •{" "}
-                      {summary.totalMonthlyHours} Contact Hours / Month
+                      {summary.totalMonthlyHours} Hours / Month
                     </p>
                   </div>
 
@@ -1490,7 +1563,7 @@ export default function StudyPlanSetup({ onComplete }) {
                     >
                       {saving
                         ? "Submitting Schedule..."
-                        : "Submit Schedule for Approval"}
+                        : "Submit 1-on-1 Schedule for Approval"}
                     </button>
                   </div>
                 </div>

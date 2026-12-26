@@ -26,12 +26,15 @@ import {
   Eye,
   EyeOff,
   GraduationCap,
+  Layers,
+  UserCheck,
 } from "lucide-react";
 import { useAuth } from "../../lib/AuthContext";
 import { supabase } from "../../lib/supabase";
 import { SITE } from "../../data/siteContent";
 import LeadsManager from "../../components/LeadsManager";
 import ReceiptModal from "../../components/ReceiptModal";
+import GroupClassesManager from "../../components/GroupClassesManager";
 
 const ROLE_BADGES = {
   super_admin: "bg-navy text-gold border-navy",
@@ -54,6 +57,12 @@ const INVOICE_STATUS_BADGES = {
   cancelled: "bg-slate-100 text-slate-600 border-slate-200",
 };
 
+const TRACK_BADGES = {
+  one_on_one: { label: "1-on-1", cls: "bg-navy/5 text-navy" },
+  program: { label: "Program", cls: "bg-navy text-gold" },
+  general_class: { label: "General Class", cls: "bg-sky-100 text-sky-900" },
+};
+
 const SUBJECT_CATEGORIES = [
   "Mathematics",
   "Sciences",
@@ -74,6 +83,15 @@ function format12Hour(timeStr = "") {
 
 function formatNaira(amount) {
   return `₦${Number(amount || 0).toLocaleString("en-NG")}`;
+}
+
+function formatDurationLabel(mins = 60) {
+  const m = Number(mins) || 60;
+  if (m === 60) return "1 hr";
+  if (m === 90) return "1 hr 30 mins";
+  if (m === 120) return "2 hrs";
+  if (m % 60 === 0) return `${m / 60} hrs`;
+  return `${m} mins`;
 }
 
 function getDefaultDueDate(daysAhead = 7) {
@@ -114,31 +132,30 @@ export default function SuperAdmin() {
   const isAdmin = ["admin", "super_admin"].includes(profile?.role);
   const isSuperAdmin = profile?.role === "super_admin";
 
-  // Workspace navigation
-  const [activeSection, setActiveSection] = useState("overview"); // overview | subjects | schedules | invoices | leads | users
+  const [activeSection, setActiveSection] = useState("overview");
 
-  // Core data
   const [users, setUsers] = useState([]);
   const [subjects, setSubjects] = useState([]);
+  const [groupClasses, setGroupClasses] = useState([]);
+  const [groupClassTutors, setGroupClassTutors] = useState([]);
+  const [groupEnrollments, setGroupEnrollments] = useState([]);
   const [studyPlans, setStudyPlans] = useState([]);
   const [invoices, setInvoices] = useState([]);
   const [newLeadsCount, setNewLeadsCount] = useState(0);
 
-  // Fallback billing settings (default invoice note + legacy fallback rate)
   const [billingSettings, setBillingSettings] = useState({
     hourly_rate_ngn: 5000,
     weeks_per_month: 4,
     default_note:
-      "Payment activates your scheduled 1-hour tutoring sessions and unlocks full portal access.",
+      "Payment activates your scheduled tutoring sessions and unlocks full portal access.",
   });
   const [savingNote, setSavingNote] = useState(false);
 
-  // Isolated errors
   const [subjectsError, setSubjectsError] = useState("");
+  const [classesError, setClassesError] = useState("");
   const [plansError, setPlansError] = useState("");
   const [billingError, setBillingError] = useState("");
 
-  // Filters
   const [loading, setLoading] = useState(true);
   const [subjectSearch, setSubjectSearch] = useState("");
   const [planSearch, setPlanSearch] = useState("");
@@ -148,15 +165,13 @@ export default function SuperAdmin() {
   const [userSearch, setUserSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
 
-  // Action states
   const [updatingId, setUpdatingId] = useState(null);
   const [updatingPlanKey, setUpdatingPlanKey] = useState(null);
   const [updatingInvoiceId, setUpdatingInvoiceId] = useState(null);
   const [savingSubject, setSavingSubject] = useState(false);
   const [togglingSubjectId, setTogglingSubjectId] = useState(null);
 
-  // Modals
-  const [subjectModal, setSubjectModal] = useState(null); // null or EMPTY_SUBJECT_FORM copy
+  const [subjectModal, setSubjectModal] = useState(null);
   const [invoiceDraft, setInvoiceDraft] = useState(null);
   const [sendingInvoice, setSendingInvoice] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState(null);
@@ -165,8 +180,8 @@ export default function SuperAdmin() {
 
   async function loadAdminData() {
     setLoading(true);
-    setFeedback({ type: "", text: "" });
     setSubjectsError("");
+    setClassesError("");
     setPlansError("");
     setBillingError("");
 
@@ -175,6 +190,9 @@ export default function SuperAdmin() {
         { data: profileRows, error: profilesErr },
         { count: leadsCount },
         { data: subjectRows, error: subjectQueryErr },
+        { data: classRows, error: classQueryErr },
+        { data: classTutorRows, error: classTutorErr },
+        { data: groupEnrollRows, error: groupEnrollErr },
         { data: planRows, error: planQueryErr },
         { data: settingsRow, error: settingsErr },
         { data: invoiceRows, error: invQueryErr },
@@ -191,6 +209,15 @@ export default function SuperAdmin() {
           .from("subjects")
           .select("*")
           .order("name", { ascending: true }),
+        supabase
+          .from("group_classes")
+          .select("*")
+          .order("created_at", { ascending: false }),
+        supabase.from("group_class_tutors").select("*"),
+        supabase
+          .from("group_enrollments")
+          .select("*")
+          .order("enrolled_at", { ascending: false }),
         supabase
           .from("student_course_plans")
           .select("*, course_appointments(*)")
@@ -212,13 +239,24 @@ export default function SuperAdmin() {
       setNewLeadsCount(leadsCount || 0);
 
       if (subjectQueryErr) {
-        setSubjectsError(
-          subjectQueryErr.message ||
-            "Could not load subjects. Run the Step 1 SQL migration in Supabase."
-        );
+        setSubjectsError(subjectQueryErr.message || "Could not load subjects.");
         setSubjects([]);
       } else {
         setSubjects(subjectRows || []);
+      }
+
+      if (classQueryErr || classTutorErr || groupEnrollErr) {
+        setClassesError(
+          (classQueryErr || classTutorErr || groupEnrollErr)?.message ||
+            "Could not load Programs & General Classes. Run the Step 1 SQL migration in Supabase."
+        );
+        setGroupClasses([]);
+        setGroupClassTutors([]);
+        setGroupEnrollments([]);
+      } else {
+        setGroupClasses(classRows || []);
+        setGroupClassTutors(classTutorRows || []);
+        setGroupEnrollments(groupEnrollRows || []);
       }
 
       if (planQueryErr) {
@@ -236,7 +274,7 @@ export default function SuperAdmin() {
           weeks_per_month: Number(settingsRow.weeks_per_month ?? 4),
           default_note:
             settingsRow.default_note ||
-            "Payment activates your scheduled 1-hour tutoring sessions and unlocks full portal access.",
+            "Payment activates your scheduled tutoring sessions and unlocks full portal access.",
         });
       }
 
@@ -267,13 +305,18 @@ export default function SuperAdmin() {
     }
   }, [isAdmin, authLoading]);
 
-  // Fast lookup maps
   const profilesById = useMemo(() => {
     const map = {};
     users.forEach((u) => {
       map[u.id] = u;
     });
     return map;
+  }, [users]);
+
+  const assignableTutors = useMemo(() => {
+    return users.filter((u) =>
+      ["tutor", "admin", "super_admin"].includes(u.role)
+    );
   }, [users]);
 
   const subjectsById = useMemo(() => {
@@ -292,17 +335,18 @@ export default function SuperAdmin() {
     return map;
   }, [subjects]);
 
-  const latestInvoiceByStudent = useMemo(() => {
+  const latestOneOnOneInvoiceByStudent = useMemo(() => {
     const map = {};
     invoices.forEach((inv) => {
-      if (!map[inv.student_id]) {
+      const isOneOnOne =
+        !inv.enrollment_type || inv.enrollment_type === "one_on_one";
+      if (isOneOnOne && !map[inv.student_id]) {
         map[inv.student_id] = inv;
       }
     });
     return map;
   }, [invoices]);
 
-  // Resolve per-subject pricing metrics for any plan (with safe fallback for legacy rows)
   function resolvePlanPricing(plan) {
     const matchedSubject =
       (plan.subject_id && subjectsById[plan.subject_id]) ||
@@ -323,20 +367,20 @@ export default function SuperAdmin() {
         ? Number(matchedSubject.weeks_per_month)
         : Number(billingSettings.weeks_per_month) || 4;
 
-    const monthlyHours =
+    const durationMins = Number(plan.duration_minutes) || 60;
+    const sessionHours = durationMins / 60;
+
+    const sessionsPerMonth =
       plan.frequency_type === "weekly"
         ? Number(plan.contacts_count) * weeks
         : Number(plan.contacts_count);
 
-    return {
-      rate,
-      weeks,
-      monthlyHours,
-      subtotal: monthlyHours * rate,
-    };
+    const monthlyHours = Number((sessionsPerMonth * sessionHours).toFixed(2));
+    const subtotal = Math.round(monthlyHours * rate);
+
+    return { rate, weeks, durationMins, monthlyHours, subtotal };
   }
 
-  // Group plans per student with per-subject pricing totals
   const groupedStudentPlans = useMemo(() => {
     const groupsMap = new Map();
 
@@ -393,21 +437,21 @@ export default function SuperAdmin() {
       return {
         ...group,
         plans: enrichedPlans,
-        estMonthlyHours: totalHours,
-        estAmountNgn: totalAmount,
+        estMonthlyHours: Number(totalHours.toFixed(2)),
+        estAmountNgn: Math.round(totalAmount),
         hasPending,
         levelBadge: formatStudentLevel(
           group.class_level,
           group.exam_focus,
           group.curriculum_track
         ),
-        latestInvoice: latestInvoiceByStudent[group.student_id] || null,
+        latestInvoice: latestOneOnOneInvoiceByStudent[group.student_id] || null,
       };
     });
   }, [
     studyPlans,
     profilesById,
-    latestInvoiceByStudent,
+    latestOneOnOneInvoiceByStudent,
     subjectsById,
     subjectsByName,
     billingSettings,
@@ -452,6 +496,7 @@ export default function SuperAdmin() {
         !term ||
         String(inv.invoice_number || "").toLowerCase().includes(term) ||
         String(inv.receipt_number || "").toLowerCase().includes(term) ||
+        String(inv.class_title || "").toLowerCase().includes(term) ||
         String(inv.student_name || "").toLowerCase().includes(term) ||
         String(inv.student_email || "").toLowerCase().includes(term);
       return matchesStatus && matchesTerm;
@@ -471,12 +516,15 @@ export default function SuperAdmin() {
     });
   }, [users, roleFilter, userSearch]);
 
-  // Computed KPIs
   const kpis = useMemo(() => {
     const pendingStudents = groupedStudentPlans.filter(
       (g) => g.hasPending
     ).length;
     const activeSubjects = subjects.filter((s) => s.is_active).length;
+    const activeClasses = groupClasses.filter((c) => c.is_active).length;
+    const activeGroupEnrollments = groupEnrollments.filter(
+      (e) => e.status === "active"
+    ).length;
     const unpaidInvoices = invoices.filter((i) => i.status === "unpaid").length;
     const paidRevenue = invoices
       .filter((i) => i.status === "paid")
@@ -485,12 +533,22 @@ export default function SuperAdmin() {
     return {
       pendingStudents,
       activeSubjects,
+      activeClasses,
+      activeGroupEnrollments,
       unpaidInvoices,
       paidRevenue,
       totalUsers: users.length,
       newLeads: newLeadsCount,
     };
-  }, [groupedStudentPlans, subjects, invoices, users, newLeadsCount]);
+  }, [
+    groupedStudentPlans,
+    subjects,
+    groupClasses,
+    groupEnrollments,
+    invoices,
+    users,
+    newLeadsCount,
+  ]);
 
   // --- SUBJECT CRUD HANDLERS ---
   async function handleSaveSubject(e) {
@@ -538,7 +596,7 @@ export default function SuperAdmin() {
         if (error) throw error;
         setFeedback({
           type: "success",
-          text: `Created subject "${cleanName}" (${formatNaira(payload.hourly_rate_ngn)}/hr). Students can now register for it.`,
+          text: `Created subject "${cleanName}" (${formatNaira(payload.hourly_rate_ngn)}/hr).`,
         });
       }
 
@@ -592,7 +650,7 @@ export default function SuperAdmin() {
 
   async function handleDeleteSubject(subj) {
     const confirmed = window.confirm(
-      `Delete "${subj.name}" permanently? (Tip: You can click Hide instead to keep history clean.)`
+      `Delete "${subj.name}" permanently? (Tip: Click Hide instead to keep history clean.)`
     );
     if (!confirmed) return;
 
@@ -607,10 +665,7 @@ export default function SuperAdmin() {
       if (error) throw error;
 
       setSubjects((prev) => prev.filter((s) => s.id !== subj.id));
-      setFeedback({
-        type: "success",
-        text: `Deleted subject "${subj.name}".`,
-      });
+      setFeedback({ type: "success", text: `Deleted subject "${subj.name}".` });
     } catch (err) {
       setFeedback({
         type: "error",
@@ -636,10 +691,7 @@ export default function SuperAdmin() {
         updated_at: new Date().toISOString(),
       });
       if (error) throw error;
-      setFeedback({
-        type: "success",
-        text: "Default invoice note updated.",
-      });
+      setFeedback({ type: "success", text: "Default invoice note updated." });
     } catch (err) {
       setFeedback({
         type: "error",
@@ -650,7 +702,90 @@ export default function SuperAdmin() {
     }
   }
 
-  // --- INVOICING & SCHEDULE APPROVAL ---
+  // --- 1-ON-1 TUTOR ASSIGNMENT ---
+  async function handleAssignTutor(plan, tutorId, studentLabel) {
+    setUpdatingPlanKey(`tutor:${plan.id}`);
+    setFeedback({ type: "", text: "" });
+
+    try {
+      const nextTutorId = tutorId || null;
+      const { error } = await supabase
+        .from("student_course_plans")
+        .update({
+          assigned_tutor_id: nextTutorId,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", plan.id);
+      if (error) throw error;
+
+      setStudyPlans((prev) =>
+        prev.map((p) =>
+          p.id === plan.id ? { ...p, assigned_tutor_id: nextTutorId } : p
+        )
+      );
+
+      const tutorName = nextTutorId
+        ? profilesById[nextTutorId]?.full_name ||
+          profilesById[nextTutorId]?.email ||
+          "Tutor"
+        : "Unassigned";
+
+      setFeedback({
+        type: "success",
+        text: `Assigned ${studentLabel}'s ${plan.subject_name} to ${tutorName}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not assign tutor.",
+      });
+    } finally {
+      setUpdatingPlanKey(null);
+    }
+  }
+
+  async function handleAssignAllSubjectsToTutor(group, tutorId) {
+    if (!tutorId) return;
+    setUpdatingPlanKey(`groupTutor:${group.student_id}`);
+    setFeedback({ type: "", text: "" });
+
+    try {
+      const planIds = group.plans.map((p) => p.id);
+      const { error } = await supabase
+        .from("student_course_plans")
+        .update({
+          assigned_tutor_id: tutorId,
+          updated_at: new Date().toISOString(),
+        })
+        .in("id", planIds);
+      if (error) throw error;
+
+      setStudyPlans((prev) =>
+        prev.map((p) =>
+          planIds.includes(p.id) ? { ...p, assigned_tutor_id: tutorId } : p
+        )
+      );
+
+      const tutorName =
+        profilesById[tutorId]?.full_name ||
+        profilesById[tutorId]?.email ||
+        "Tutor";
+
+      setFeedback({
+        type: "success",
+        text: `Assigned all of ${group.studentName}'s 1-on-1 subjects to ${tutorName}.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not assign tutor to all subjects.",
+      });
+    } finally {
+      setUpdatingPlanKey(null);
+    }
+  }
+
+  // --- 1-ON-1 INVOICING & SCHEDULE APPROVAL ---
   function openInvoiceModal(group) {
     const billablePlans = group.plans.filter((p) => p.status !== "paused");
     const targetPlans = billablePlans.length > 0 ? billablePlans : group.plans;
@@ -663,6 +798,7 @@ export default function SuperAdmin() {
         subject_name: p.subject_name,
         frequency_type: p.frequency_type,
         contacts_count: p.contacts_count,
+        duration_minutes: pricing.durationMins,
         weeks_per_month: pricing.weeks,
         hourly_rate_ngn: pricing.rate,
         monthly_hours: pricing.monthlyHours,
@@ -677,8 +813,12 @@ export default function SuperAdmin() {
       };
     });
 
-    const totalHours = items.reduce((sum, i) => sum + i.monthly_hours, 0);
-    const autoAmount = items.reduce((sum, i) => sum + i.subtotal_ngn, 0);
+    const totalHours = Number(
+      items.reduce((sum, i) => sum + i.monthly_hours, 0).toFixed(2)
+    );
+    const autoAmount = Math.round(
+      items.reduce((sum, i) => sum + i.subtotal_ngn, 0)
+    );
     const effectiveRate =
       totalHours > 0 ? Math.round(autoAmount / totalHours) : 0;
 
@@ -747,6 +887,7 @@ export default function SuperAdmin() {
         .from("invoices")
         .update({ status: "cancelled", updated_at: nowIso })
         .eq("student_id", invoiceDraft.student_id)
+        .eq("enrollment_type", "one_on_one")
         .eq("status", "unpaid");
 
       const { data: createdInvoice, error: insertErr } = await supabase
@@ -758,8 +899,9 @@ export default function SuperAdmin() {
           student_email: invoiceDraft.studentEmail.includes("@")
             ? invoiceDraft.studentEmail
             : null,
+          enrollment_type: "one_on_one",
           items: invoiceDraft.items,
-          total_hours: invoiceDraft.totalHours,
+          total_hours: Math.round(invoiceDraft.totalHours),
           hourly_rate_ngn: invoiceDraft.effectiveRate,
           weeks_per_month: Number(billingSettings.weeks_per_month) || 4,
           amount_ngn: finalAmount,
@@ -828,16 +970,32 @@ export default function SuperAdmin() {
 
       if (invErr) throw invErr;
 
-      await supabase
-        .from("student_course_plans")
-        .update({ status: "active", updated_at: nowIso })
-        .eq("student_id", inv.student_id)
-        .in("status", ["pending", "invoiced", "confirmed"]);
+      const isGroupInvoice = Boolean(
+        inv.group_enrollment_id ||
+          (inv.enrollment_type && inv.enrollment_type !== "one_on_one")
+      );
+
+      if (isGroupInvoice && inv.group_enrollment_id) {
+        await supabase
+          .from("group_enrollments")
+          .update({
+            status: "active",
+            invoice_id: inv.id,
+            updated_at: nowIso,
+          })
+          .eq("id", inv.group_enrollment_id);
+      } else {
+        await supabase
+          .from("student_course_plans")
+          .update({ status: "active", updated_at: nowIso })
+          .eq("student_id", inv.student_id)
+          .in("status", ["pending", "invoiced", "confirmed"]);
+      }
 
       await loadAdminData();
       setFeedback({
         type: "success",
-        text: `Marked ${inv.invoice_number} as PAID (${receiptNumber}) and unlocked ${inv.student_name || "student"}'s portal.`,
+        text: `Marked ${inv.invoice_number} as PAID (${receiptNumber}) and activated ${inv.student_name || "student"}'s enrollment.`,
       });
     } catch (err) {
       setFeedback({
@@ -1006,8 +1164,14 @@ export default function SuperAdmin() {
       badge: kpis.activeSubjects,
     },
     {
+      key: "programs",
+      label: "Programs & Classes",
+      icon: Layers,
+      badge: kpis.activeClasses,
+    },
+    {
       key: "schedules",
-      label: "Student Schedules",
+      label: "1-on-1 Schedules",
       icon: Calendar,
       badge: kpis.pendingStudents > 0 ? kpis.pendingStudents : null,
       highlight: kpis.pendingStudents > 0,
@@ -1181,7 +1345,6 @@ export default function SuperAdmin() {
 
         {/* MAIN WORKSPACE CONTENT */}
         <main className="flex-1 min-w-0 w-full space-y-6">
-          {/* Global Feedback Banner */}
           {feedback.text && (
             <div
               className={`p-4 rounded-2xl border text-sm flex items-center justify-between gap-3 ${
@@ -1211,7 +1374,6 @@ export default function SuperAdmin() {
           {/* ================= 1. OVERVIEW SECTION ================= */}
           {activeSection === "overview" && (
             <div className="space-y-6">
-              {/* Compact Welcome Header */}
               <section className="rounded-3xl bg-navy text-cream p-6 sm:p-7 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-md">
                 <div>
                   <p className="text-xs uppercase tracking-widest text-gold font-bold">
@@ -1222,20 +1384,29 @@ export default function SuperAdmin() {
                     {profile?.full_name?.split(" ")[0] || "Admin"}
                   </h2>
                   <p className="text-xs sm:text-sm text-cream/75 mt-1">
-                    Manage subjects &amp; pricing, approve student schedules,
-                    and track Paystack invoices from one neat hub.
+                    Manage 1-on-1 subjects, exam programs, general classes,
+                    tutor assignments, and Paystack billing from one hub.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setSubjectModal({ ...EMPTY_SUBJECT_FORM })}
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-gold text-navy text-xs sm:text-sm font-bold hover:opacity-95 shrink-0"
-                >
-                  <Plus className="w-4 h-4" /> Create Subject
-                </button>
+                <div className="flex flex-wrap gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveSection("programs")}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/10 text-cream text-xs sm:text-sm font-bold hover:bg-white/20"
+                  >
+                    <Layers className="w-4 h-4 text-gold" /> Programs &amp;
+                    Classes
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSubjectModal({ ...EMPTY_SUBJECT_FORM })}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-gold text-navy text-xs sm:text-sm font-bold hover:opacity-95"
+                  >
+                    <Plus className="w-4 h-4" /> Subject
+                  </button>
+                </div>
               </section>
 
-              {/* KPI Grid */}
               <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <button
                   type="button"
@@ -1244,7 +1415,7 @@ export default function SuperAdmin() {
                 >
                   <div className="flex items-center justify-between">
                     <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
-                      Pending Schedules
+                      Pending 1-on-1
                     </p>
                     <Calendar className="w-5 h-5 text-gold" />
                   </div>
@@ -1258,20 +1429,20 @@ export default function SuperAdmin() {
 
                 <button
                   type="button"
-                  onClick={() => setActiveSection("subjects")}
+                  onClick={() => setActiveSection("programs")}
                   className="text-left p-5 rounded-2xl bg-white border border-navy/10 shadow-sm hover:border-gold transition-colors"
                 >
                   <div className="flex items-center justify-between">
                     <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
-                      Active Subjects
+                      Programs &amp; Classes
                     </p>
-                    <BookOpen className="w-5 h-5 text-gold" />
+                    <Layers className="w-5 h-5 text-gold" />
                   </div>
                   <p className="text-3xl font-bold text-navy mt-2">
-                    {kpis.activeSubjects}
+                    {kpis.activeClasses}
                   </p>
                   <p className="text-[11px] text-ink/60 mt-1">
-                    Available for student signup
+                    {kpis.activeGroupEnrollments} active enrollments
                   </p>
                 </button>
 
@@ -1290,7 +1461,7 @@ export default function SuperAdmin() {
                     {kpis.unpaidInvoices}
                   </p>
                   <p className="text-[11px] text-ink/60 mt-1">
-                    Awaiting student payment
+                    Across all tracks
                   </p>
                 </button>
 
@@ -1314,42 +1485,15 @@ export default function SuperAdmin() {
                 </button>
               </section>
 
-              {/* Setup Prompt if No Subjects Yet */}
-              {!loading && subjects.length === 0 && (
-                <section className="rounded-2xl bg-amber-50 border border-amber-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="space-y-1">
-                    <p className="text-sm font-bold text-amber-950">
-                      No subjects created yet
-                    </p>
-                    <p className="text-xs text-amber-900/80">
-                      Students can only register for active subjects you create
-                      here. Add your first subjects with their ₦ hourly rates.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveSection("subjects");
-                      setSubjectModal({ ...EMPTY_SUBJECT_FORM });
-                    }}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-navy text-cream text-xs font-bold shrink-0"
-                  >
-                    <Plus className="w-4 h-4 text-gold" /> Add First Subject
-                  </button>
-                </section>
-              )}
-
-              {/* Quick Action Queues */}
               <div className="grid lg:grid-cols-2 gap-6">
-                {/* Pending Approvals */}
                 <section className="bg-white rounded-3xl border border-navy/10 p-6 shadow-sm space-y-4">
                   <div className="flex items-center justify-between">
                     <div>
                       <h3 className="text-base font-bold text-navy">
-                        Pending Schedule Approvals
+                        Pending 1-on-1 Approvals
                       </h3>
                       <p className="text-xs text-ink/65">
-                        Students waiting for an invoice
+                        Private students waiting for an invoice
                       </p>
                     </div>
                     <button
@@ -1363,7 +1507,7 @@ export default function SuperAdmin() {
 
                   {pendingGroups.length === 0 ? (
                     <div className="py-8 text-center text-xs text-ink/60 bg-cream/60 rounded-2xl border border-navy/5">
-                      All caught up — no pending student schedules.
+                      All caught up — no pending 1-on-1 student schedules.
                     </div>
                   ) : (
                     <div className="space-y-3">
@@ -1398,7 +1542,6 @@ export default function SuperAdmin() {
                   )}
                 </section>
 
-                {/* Recent Invoices */}
                 <section className="bg-white rounded-3xl border border-navy/10 p-6 shadow-sm space-y-4">
                   <div className="flex items-center justify-between">
                     <div>
@@ -1406,7 +1549,7 @@ export default function SuperAdmin() {
                         Recent Invoices &amp; Receipts
                       </h3>
                       <p className="text-xs text-ink/65">
-                        Latest billing activity
+                        Latest billing across 1-on-1, Programs &amp; Classes
                       </p>
                     </div>
                     <button
@@ -1424,42 +1567,54 @@ export default function SuperAdmin() {
                     </div>
                   ) : (
                     <div className="space-y-3">
-                      {invoices.slice(0, 4).map((inv) => (
-                        <div
-                          key={inv.id}
-                          className="p-3.5 rounded-2xl bg-cream/60 border border-navy/10 flex items-center justify-between gap-3"
-                        >
-                          <div className="min-w-0">
-                            <p className="font-bold text-navy text-sm truncate">
-                              {inv.student_name || "Student"}
-                            </p>
-                            <p className="text-[11px] font-mono text-ink/65">
-                              {inv.invoice_number} •{" "}
-                              {formatNaira(inv.amount_ngn)}
-                            </p>
-                          </div>
-                          <div className="flex items-center gap-2 shrink-0">
-                            <span
-                              className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border capitalize ${
-                                INVOICE_STATUS_BADGES[inv.status] ||
-                                INVOICE_STATUS_BADGES.unpaid
-                              }`}
-                            >
-                              {inv.status}
-                            </span>
-                            {inv.status === "paid" && (
-                              <button
-                                type="button"
-                                onClick={() => setActiveReceipt(inv)}
-                                className="p-1.5 rounded-lg bg-navy text-gold hover:bg-navy-light"
-                                title="View Receipt"
+                      {invoices.slice(0, 4).map((inv) => {
+                        const track =
+                          TRACK_BADGES[inv.enrollment_type] ||
+                          TRACK_BADGES.one_on_one;
+                        return (
+                          <div
+                            key={inv.id}
+                            className="p-3.5 rounded-2xl bg-cream/60 border border-navy/10 flex items-center justify-between gap-3"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <p className="font-bold text-navy text-sm truncate">
+                                  {inv.student_name || "Student"}
+                                </p>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${track.cls}`}
+                                >
+                                  {track.label}
+                                </span>
+                              </div>
+                              <p className="text-[11px] font-mono text-ink/65 truncate">
+                                {inv.class_title || inv.invoice_number} •{" "}
+                                {formatNaira(inv.amount_ngn)}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span
+                                className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border capitalize ${
+                                  INVOICE_STATUS_BADGES[inv.status] ||
+                                  INVOICE_STATUS_BADGES.unpaid
+                                }`}
                               >
-                                <Receipt className="w-3.5 h-3.5" />
-                              </button>
-                            )}
+                                {inv.status}
+                              </span>
+                              {inv.status === "paid" && (
+                                <button
+                                  type="button"
+                                  onClick={() => setActiveReceipt(inv)}
+                                  className="p-1.5 rounded-lg bg-navy text-gold hover:bg-navy-light"
+                                  title="View Receipt"
+                                >
+                                  <Receipt className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </section>
@@ -1473,14 +1628,14 @@ export default function SuperAdmin() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                    Course Catalog &amp; Rates
+                    1-on-1 Catalog &amp; Rates
                   </span>
                   <h2 className="text-2xl font-bold text-navy mt-0.5">
                     Subjects &amp; Pricing Metrics
                   </h2>
                   <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
-                    Only <strong>Active</strong> subjects appear on the student
-                    registration wizard, showing their exact ₦ hourly rate.
+                    Only <strong>Active</strong> subjects appear for 1-on-1
+                    student registration and Program subject pickers.
                   </p>
                 </div>
 
@@ -1522,11 +1677,6 @@ export default function SuperAdmin() {
                     {subjects.length === 0
                       ? "No subjects created yet"
                       : "No subjects match your search"}
-                  </p>
-                  <p className="text-xs text-ink/70 max-w-md mx-auto">
-                    Add subjects like Mathematics, Physics, IGCSE Chemistry, or
-                    SAT Prep with their own NGN hourly rate and monthly
-                    multiplier.
                   </p>
                   {subjects.length === 0 && (
                     <button
@@ -1578,7 +1728,7 @@ export default function SuperAdmin() {
                             </span>
                           </p>
                           <p className="text-[11px] text-ink/65">
-                            × {subj.weeks_per_month} wks/mo
+                            Monthly × {subj.weeks_per_month} wks
                           </p>
                         </div>
                       </div>
@@ -1641,20 +1791,36 @@ export default function SuperAdmin() {
             </section>
           )}
 
-          {/* ================= 3. STUDENT SCHEDULES SECTION ================= */}
+          {/* ================= 3. PROGRAMS & GENERAL CLASSES SECTION ================= */}
+          {activeSection === "programs" && (
+            <GroupClassesManager
+              classes={groupClasses}
+              classTutors={groupClassTutors}
+              enrollments={groupEnrollments}
+              tutors={assignableTutors}
+              subjects={subjects}
+              loading={loading}
+              error={classesError}
+              onRefresh={loadAdminData}
+              onFeedback={setFeedback}
+            />
+          )}
+
+          {/* ================= 4. 1-ON-1 STUDENT SCHEDULES SECTION ================= */}
           {activeSection === "schedules" && (
             <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div>
                   <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                    Enrollment Queue
+                    1-on-1 Private Tutoring
                   </span>
                   <h2 className="text-2xl font-bold text-navy mt-0.5">
-                    Student Schedules &amp; 1-Hour Appointments
+                    1-on-1 Schedules &amp; Tutor Assignments
                   </h2>
                   <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
-                    Review each student&apos;s class level, subjects, and slots,
-                    then click <strong>Approve &amp; Send Invoice</strong>.
+                    Assign tutors to each student&apos;s subjects (tutors only
+                    see students assigned to them) and click{" "}
+                    <strong>Approve &amp; Send Invoice</strong>.
                   </p>
                 </div>
 
@@ -1696,7 +1862,7 @@ export default function SuperAdmin() {
               ) : filteredStudentGroups.length === 0 ? (
                 <div className="py-10 text-center text-sm text-ink/70 bg-cream/50 rounded-2xl border border-navy/10">
                   {studyPlans.length === 0
-                    ? "No students have submitted a subject schedule yet."
+                    ? "No students have submitted a 1-on-1 schedule yet."
                     : "No schedules match your current filter."}
                 </div>
               ) : (
@@ -1706,7 +1872,7 @@ export default function SuperAdmin() {
                       key={group.student_id}
                       className="p-5 sm:p-6 rounded-2xl bg-cream/60 border border-navy/10 space-y-4"
                     >
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-navy/10">
+                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-navy/10">
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
                             <h3 className="text-lg font-bold text-navy">
@@ -1745,6 +1911,34 @@ export default function SuperAdmin() {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          {group.plans.length > 1 &&
+                            assignableTutors.length > 0 && (
+                              <select
+                                disabled={
+                                  updatingPlanKey ===
+                                  `groupTutor:${group.student_id}`
+                                }
+                                defaultValue=""
+                                onChange={(e) => {
+                                  if (e.target.value) {
+                                    handleAssignAllSubjectsToTutor(
+                                      group,
+                                      e.target.value
+                                    );
+                                    e.target.value = "";
+                                  }
+                                }}
+                                className="px-3 py-2 rounded-xl border border-navy/15 bg-white text-xs font-bold text-navy focus:outline-none focus:border-gold"
+                              >
+                                <option value="">Assign all to tutor...</option>
+                                {assignableTutors.map((t) => (
+                                  <option key={t.id} value={t.id}>
+                                    {t.full_name || t.email}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+
                           {group.latestInvoice?.status === "paid" && (
                             <button
                               type="button"
@@ -1783,17 +1977,20 @@ export default function SuperAdmin() {
                                 <p className="text-xs text-ink/70">
                                   {plan.contacts_count}{" "}
                                   {plan.contacts_count === 1
-                                    ? "contact"
-                                    : "contacts"}{" "}
+                                    ? "session"
+                                    : "sessions"}{" "}
                                   /{" "}
                                   {plan.frequency_type === "weekly"
                                     ? "week"
                                     : "month"}{" "}
                                   •{" "}
+                                  {formatDurationLabel(
+                                    plan._pricing.durationMins
+                                  )}{" "}
+                                  •{" "}
                                   <strong className="text-navy">
-                                    {formatNaira(plan._pricing.rate)}/hr
-                                  </strong>{" "}
-                                  ({formatNaira(plan._pricing.subtotal)}/mo)
+                                    {formatNaira(plan._pricing.subtotal)}/mo
+                                  </strong>
                                 </p>
                               </div>
 
@@ -1824,6 +2021,34 @@ export default function SuperAdmin() {
                                   <option value="paused">Pause</option>
                                 </select>
                               </div>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-cream/60 border border-navy/10">
+                              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-navy/75">
+                                <UserCheck className="w-3.5 h-3.5 text-gold" />
+                                Tutor:
+                              </span>
+                              <select
+                                disabled={
+                                  updatingPlanKey === `tutor:${plan.id}`
+                                }
+                                value={plan.assigned_tutor_id || ""}
+                                onChange={(e) =>
+                                  handleAssignTutor(
+                                    plan,
+                                    e.target.value,
+                                    group.studentName
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg border border-navy/15 bg-white text-xs font-semibold text-navy focus:outline-none focus:border-gold disabled:opacity-50 max-w-[190px]"
+                              >
+                                <option value="">Unassigned</option>
+                                {assignableTutors.map((t) => (
+                                  <option key={t.id} value={t.id}>
+                                    {t.full_name || t.email}
+                                  </option>
+                                ))}
+                              </select>
                             </div>
 
                             <div className="space-y-1.5">
@@ -1858,7 +2083,7 @@ export default function SuperAdmin() {
             </section>
           )}
 
-          {/* ================= 4. INVOICES & RECEIPTS SECTION ================= */}
+          {/* ================= 5. INVOICES & RECEIPTS SECTION ================= */}
           {activeSection === "invoices" && (
             <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -1870,8 +2095,8 @@ export default function SuperAdmin() {
                     Issued Invoices &amp; Official Receipts
                   </h2>
                   <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
-                    Track Paystack payments, resend invoice emails, download
-                    receipts, or mark offline transfers as paid.
+                    Track Paystack payments across 1-on-1, Exam Programs, and
+                    General Classes.
                   </p>
                 </div>
 
@@ -1882,8 +2107,8 @@ export default function SuperAdmin() {
                       type="text"
                       value={invoiceSearch}
                       onChange={(e) => setInvoiceSearch(e.target.value)}
-                      placeholder="Search invoice, student..."
-                      className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full sm:w-60"
+                      placeholder="Search invoice, student, class..."
+                      className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full sm:w-64"
                     />
                   </div>
                   <select
@@ -1906,14 +2131,13 @@ export default function SuperAdmin() {
                 </div>
               )}
 
-              {/* Compact Default Invoice Note Editor */}
               <form
                 onSubmit={handleSaveDefaultNote}
                 className="p-4 rounded-2xl bg-cream/70 border border-navy/10 flex flex-col sm:flex-row gap-3 items-stretch sm:items-end"
               >
                 <div className="flex-1">
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-navy/70 mb-1">
-                    Default Note Printed on New Invoices
+                    Default Note Printed on New 1-on-1 Invoices
                   </label>
                   <input
                     type="text"
@@ -1939,7 +2163,7 @@ export default function SuperAdmin() {
               {filteredInvoices.length === 0 ? (
                 <div className="py-10 text-center text-sm text-ink/70 bg-cream/50 rounded-2xl border border-navy/10">
                   {invoices.length === 0
-                    ? "No invoices issued yet. Approve a student's schedule to generate an invoice."
+                    ? "No invoices issued yet."
                     : "No invoices match your filter."}
                 </div>
               ) : (
@@ -1947,114 +2171,138 @@ export default function SuperAdmin() {
                   <table className="w-full text-left text-sm">
                     <thead>
                       <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
-                        <th className="py-3 pr-4">Invoice / Receipt</th>
+                        <th className="py-3 pr-4">Invoice / Track</th>
                         <th className="py-3 pr-4">Student</th>
-                        <th className="py-3 pr-4">Hours &amp; Amount</th>
+                        <th className="py-3 pr-4">Amount</th>
                         <th className="py-3 pr-4">Status</th>
                         <th className="py-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-navy/5">
-                      {filteredInvoices.map((inv) => (
-                        <tr key={inv.id} className="hover:bg-cream/40">
-                          <td className="py-3.5 pr-4">
-                            <p className="font-bold text-navy font-mono text-xs">
-                              {inv.invoice_number}
-                            </p>
-                            {inv.receipt_number && (
-                              <p className="text-[11px] font-mono text-emerald-700 font-semibold">
-                                {inv.receipt_number}
-                              </p>
-                            )}
-                            <p className="text-[11px] text-ink/60">
-                              {new Date(inv.created_at).toLocaleDateString()}
-                            </p>
-                          </td>
+                      {filteredInvoices.map((inv) => {
+                        const track =
+                          TRACK_BADGES[inv.enrollment_type] ||
+                          TRACK_BADGES.one_on_one;
+                        const isGroupInv =
+                          inv.enrollment_type &&
+                          inv.enrollment_type !== "one_on_one";
 
-                          <td className="py-3.5 pr-4">
-                            <p className="font-bold text-navy">
-                              {inv.student_name || "Student"}
-                            </p>
-                            <p className="text-xs text-ink/65">
-                              {inv.student_email || "—"}
-                            </p>
-                          </td>
-
-                          <td className="py-3.5 pr-4">
-                            <p className="font-bold text-navy">
-                              {formatNaira(inv.amount_ngn)}
-                            </p>
-                            <p className="text-xs text-ink/65">
-                              {inv.total_hours} hrs/mo
-                            </p>
-                          </td>
-
-                          <td className="py-3.5 pr-4">
-                            <span
-                              className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold border capitalize ${
-                                INVOICE_STATUS_BADGES[inv.status] ||
-                                INVOICE_STATUS_BADGES.unpaid
-                              }`}
-                            >
-                              {inv.status}
-                            </span>
-                            {inv.payment_channel && inv.status === "paid" && (
-                              <p className="text-[11px] text-ink/60 mt-0.5">
-                                via {inv.payment_channel}
-                              </p>
-                            )}
-                          </td>
-
-                          <td className="py-3.5 text-right">
-                            <div className="inline-flex flex-wrap items-center justify-end gap-2">
-                              {inv.status === "paid" && (
-                                <button
-                                  type="button"
-                                  onClick={() => setActiveReceipt(inv)}
-                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-navy text-cream text-xs font-bold hover:bg-navy-light"
+                        return (
+                          <tr key={inv.id} className="hover:bg-cream/40">
+                            <td className="py-3.5 pr-4">
+                              <div className="flex items-center gap-1.5">
+                                <p className="font-bold text-navy font-mono text-xs">
+                                  {inv.invoice_number}
+                                </p>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${track.cls}`}
                                 >
-                                  <Receipt className="w-3.5 h-3.5 text-gold" />{" "}
-                                  Receipt
-                                </button>
+                                  {track.label}
+                                </span>
+                              </div>
+                              {inv.class_title && (
+                                <p className="text-xs font-semibold text-navy/80 mt-0.5">
+                                  {inv.class_title}
+                                </p>
                               )}
+                              {inv.receipt_number && (
+                                <p className="text-[11px] font-mono text-emerald-700 font-semibold">
+                                  {inv.receipt_number}
+                                </p>
+                              )}
+                              <p className="text-[11px] text-ink/60">
+                                {new Date(inv.created_at).toLocaleDateString()}
+                              </p>
+                            </td>
 
-                              {inv.status === "unpaid" && (
-                                <>
-                                  <button
-                                    type="button"
-                                    disabled={updatingInvoiceId === inv.id}
-                                    onClick={() => handleManualMarkPaid(inv)}
-                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-50"
-                                  >
-                                    <CheckCircle2 className="w-3.5 h-3.5" />{" "}
-                                    Mark Paid
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={updatingInvoiceId === inv.id}
-                                    onClick={() =>
-                                      handleResendInvoiceEmail(inv)
-                                    }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-navy/15 text-navy text-xs font-bold hover:border-gold disabled:opacity-50"
-                                    title="Resend invoice email"
-                                  >
-                                    <Send className="w-3.5 h-3.5" /> Email
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={updatingInvoiceId === inv.id}
-                                    onClick={() => handleCancelInvoice(inv)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-700 text-xs font-bold hover:bg-rose-50 disabled:opacity-50"
-                                    title="Cancel invoice"
-                                  >
-                                    <Ban className="w-3.5 h-3.5" />
-                                  </button>
-                                </>
+                            <td className="py-3.5 pr-4">
+                              <p className="font-bold text-navy">
+                                {inv.student_name || "Student"}
+                              </p>
+                              <p className="text-xs text-ink/65">
+                                {inv.student_email || "—"}
+                              </p>
+                            </td>
+
+                            <td className="py-3.5 pr-4">
+                              <p className="font-bold text-navy">
+                                {formatNaira(inv.amount_ngn)}
+                              </p>
+                              <p className="text-xs text-ink/65">
+                                {isGroupInv
+                                  ? inv.items?.[0]?.billing_cycle_label ||
+                                    "Fixed Package"
+                                  : `${inv.total_hours} hrs/mo`}
+                              </p>
+                            </td>
+
+                            <td className="py-3.5 pr-4">
+                              <span
+                                className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold border capitalize ${
+                                  INVOICE_STATUS_BADGES[inv.status] ||
+                                  INVOICE_STATUS_BADGES.unpaid
+                                }`}
+                              >
+                                {inv.status}
+                              </span>
+                              {inv.payment_channel && inv.status === "paid" && (
+                                <p className="text-[11px] text-ink/60 mt-0.5">
+                                  via {inv.payment_channel}
+                                </p>
                               )}
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
+                            </td>
+
+                            <td className="py-3.5 text-right">
+                              <div className="inline-flex flex-wrap items-center justify-end gap-2">
+                                {inv.status === "paid" && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setActiveReceipt(inv)}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-navy text-cream text-xs font-bold hover:bg-navy-light"
+                                  >
+                                    <Receipt className="w-3.5 h-3.5 text-gold" />{" "}
+                                    Receipt
+                                  </button>
+                                )}
+
+                                {inv.status === "unpaid" && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={updatingInvoiceId === inv.id}
+                                      onClick={() => handleManualMarkPaid(inv)}
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-700 text-white text-xs font-bold hover:bg-emerald-800 disabled:opacity-50"
+                                    >
+                                      <CheckCircle2 className="w-3.5 h-3.5" />{" "}
+                                      Mark Paid
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={updatingInvoiceId === inv.id}
+                                      onClick={() =>
+                                        handleResendInvoiceEmail(inv)
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-navy/15 text-navy text-xs font-bold hover:border-gold disabled:opacity-50"
+                                      title="Resend invoice email"
+                                    >
+                                      <Send className="w-3.5 h-3.5" /> Email
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={updatingInvoiceId === inv.id}
+                                      onClick={() => handleCancelInvoice(inv)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-700 text-xs font-bold hover:bg-rose-50 disabled:opacity-50"
+                                      title="Cancel invoice"
+                                    >
+                                      <Ban className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -2062,10 +2310,10 @@ export default function SuperAdmin() {
             </section>
           )}
 
-          {/* ================= 5. CONTACT LEADS SECTION ================= */}
+          {/* ================= 6. CONTACT LEADS SECTION ================= */}
           {activeSection === "leads" && <LeadsManager />}
 
-          {/* ================= 6. USERS & ROLES SECTION ================= */}
+          {/* ================= 7. USERS & ROLES SECTION ================= */}
           {activeSection === "users" && (
             <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -2283,7 +2531,7 @@ export default function SuperAdmin() {
 
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
-                    Weekly Multiplier
+                    Monthly Billing Cycle
                   </label>
                   <select
                     value={subjectModal.weeks_per_month}
@@ -2297,7 +2545,7 @@ export default function SuperAdmin() {
                   >
                     {[1, 2, 3, 4, 5].map((w) => (
                       <option key={w} value={w}>
-                        {w} {w === 1 ? "week" : "weeks"} / month
+                        × {w} {w === 1 ? "week" : "weeks"} / month
                       </option>
                     ))}
                   </select>
@@ -2306,7 +2554,7 @@ export default function SuperAdmin() {
 
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
-                  Price Per 1-Hour Contact (₦ NGN)
+                  Hourly Rate (₦ NGN / Hour)
                 </label>
                 <input
                   type="number"
@@ -2323,7 +2571,7 @@ export default function SuperAdmin() {
                   className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-base font-bold text-navy focus:outline-none focus:border-gold"
                 />
                 <p className="text-[11px] text-ink/60 mt-1">
-                  Example: 2 contacts/week ={" "}
+                  Example: 2 sessions/week (1 hr each) ={" "}
                   <strong>
                     {2 * (Number(subjectModal.weeks_per_month) || 4)} hrs/month
                   </strong>{" "}
@@ -2404,7 +2652,7 @@ export default function SuperAdmin() {
         onClose={() => setActiveReceipt(null)}
       />
 
-      {/* Approve & Send Invoice Modal (Per-Subject Auto-Calculated) */}
+      {/* Approve & Send Invoice Modal (1-on-1 Per-Subject Auto-Calculated) */}
       {invoiceDraft && (
         <div
           className="fixed inset-0 z-50 bg-navy/60 backdrop-blur-sm flex items-center justify-center p-4"
@@ -2418,14 +2666,16 @@ export default function SuperAdmin() {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                  Approve Schedule &amp; Bill Student
+                  Approve 1-on-1 Schedule &amp; Bill Student
                 </span>
                 <h3 className="text-xl font-bold text-navy mt-1">
                   Invoice for {invoiceDraft.studentName}
                 </h3>
                 <p className="text-xs text-ink/70">
                   {invoiceDraft.studentEmail}
-                  {invoiceDraft.levelBadge ? ` • ${invoiceDraft.levelBadge}` : ""}
+                  {invoiceDraft.levelBadge
+                    ? ` • ${invoiceDraft.levelBadge}`
+                    : ""}
                 </p>
               </div>
               <button
@@ -2437,7 +2687,6 @@ export default function SuperAdmin() {
               </button>
             </div>
 
-            {/* Per-Subject Line Item Breakdown */}
             <div className="p-4 rounded-2xl bg-cream border border-navy/10 space-y-2.5">
               {invoiceDraft.items.map((item, idx) => (
                 <div
@@ -2447,7 +2696,8 @@ export default function SuperAdmin() {
                   <div>
                     <p className="font-bold text-navy">{item.subject_name}</p>
                     <p className="text-ink/70">
-                      {item.monthly_hours} hrs/mo ×{" "}
+                      {item.monthly_hours} hrs/mo (
+                      {formatDurationLabel(item.duration_minutes)}/session) ×{" "}
                       {formatNaira(item.hourly_rate_ngn)}/hr
                     </p>
                   </div>

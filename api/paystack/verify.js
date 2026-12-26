@@ -191,18 +191,43 @@ export default async function handler(req, res) {
       paid_at: nowIso,
     };
 
-    // 5. Activate the student's approved course plans (unlocks portal)
-    await fetch(
-      `${supabaseUrl}/rest/v1/student_course_plans?student_id=eq.${invoice.student_id}&status=in.(pending,invoiced,confirmed)`,
-      {
-        method: "PATCH",
-        headers: adminHeaders(secretKey, { "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          status: "active",
-          updated_at: nowIso,
-        }),
-      }
+    // 5. Activate ONLY the matching enrollment track (multi-track safe)
+    const isGroupInvoice = Boolean(
+      paidInvoice.group_enrollment_id ||
+        (paidInvoice.enrollment_type &&
+          paidInvoice.enrollment_type !== "one_on_one")
     );
+
+    if (isGroupInvoice && paidInvoice.group_enrollment_id) {
+      await fetch(
+        `${supabaseUrl}/rest/v1/group_enrollments?id=eq.${encodeURIComponent(paidInvoice.group_enrollment_id)}`,
+        {
+          method: "PATCH",
+          headers: adminHeaders(secretKey, {
+            "Content-Type": "application/json",
+          }),
+          body: JSON.stringify({
+            status: "active",
+            invoice_id: paidInvoice.id,
+            updated_at: nowIso,
+          }),
+        }
+      );
+    } else {
+      await fetch(
+        `${supabaseUrl}/rest/v1/student_course_plans?student_id=eq.${invoice.student_id}&status=in.(pending,invoiced,confirmed)`,
+        {
+          method: "PATCH",
+          headers: adminHeaders(secretKey, {
+            "Content-Type": "application/json",
+          }),
+          body: JSON.stringify({
+            status: "active",
+            updated_at: nowIso,
+          }),
+        }
+      );
+    }
 
     // 6. Email branded Official Payment Receipt via Resend
     let emailSent = false;
@@ -220,14 +245,25 @@ export default async function handler(req, res) {
               })
               .join("<br/>");
 
+            const subjectsLine =
+              Array.isArray(item.selected_subjects) &&
+              item.selected_subjects.length > 0
+                ? `<div style="font-size:12px;font-weight:500;color:#0f172a;margin-top:3px;">Subjects: ${escapeHtml(item.selected_subjects.join(", "))}</div>`
+                : "";
+
+            const rightCol = isGroupInvoice
+              ? escapeHtml(item.billing_cycle_label || "Package")
+              : `${item.monthly_hours || 0} hrs/mo`;
+
             return `
               <tr>
                 <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;">
                   ${escapeHtml(item.subject_name)}
-                  <div style="font-size:12px;font-weight:400;color:#475569;margin-top:4px;">${slots}</div>
+                  ${subjectsLine}
+                  ${slots ? `<div style="font-size:12px;font-weight:400;color:#475569;margin-top:4px;">${slots}</div>` : ""}
                 </td>
-                <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;color:#334155;">
-                  ${item.monthly_hours} hrs/mo
+                <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;color:#334155;white-space:nowrap;">
+                  ${rightCol}
                 </td>
               </tr>
             `;
@@ -240,6 +276,11 @@ export default async function handler(req, res) {
             ? `https://${req.headers.host}`
             : "https://www.efficientscholars.com");
 
+        const colHeaderLeft = isGroupInvoice
+          ? "Activated Program / Class &amp; Schedule"
+          : "Activated Subject &amp; Session Slots";
+        const colHeaderRight = isGroupInvoice ? "Plan" : "Hours";
+
         const html = `
           <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
             <div style="background:#0f172a;color:#f8fafc;padding:24px 28px;">
@@ -248,7 +289,7 @@ export default async function handler(req, res) {
             </div>
             <div style="padding:24px 28px;color:#1e293b;font-size:14px;line-height:1.6;">
               <p>Hello <strong>${escapeHtml(paidInvoice.student_name || "Scholar")}</strong>,</p>
-              <p>Thank you! Your payment has been confirmed and your <strong>Efficient Tutors</strong> student portal (Live Classes, CBT Quizzes, and Tutor Chat) is now fully unlocked.</p>
+              <p>Thank you! Your payment has been confirmed${paidInvoice.class_title ? ` for <strong>${escapeHtml(paidInvoice.class_title)}</strong>` : ""} and your <strong>Efficient Tutors</strong> student portal is now active.</p>
 
               <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:16px;margin:18px 0;">
                 <p style="margin:0 0 4px;font-size:13px;color:#065f46;"><strong>Status:</strong> PAID${paymentChannel === "test_bypass" ? " (Test Mode)" : ""}</p>
@@ -260,8 +301,8 @@ export default async function handler(req, res) {
               <table style="width:100%;border-collapse:collapse;margin:18px 0;font-size:13px;">
                 <thead>
                   <tr style="background:#f8fafc;">
-                    <th style="text-align:left;padding:10px 12px;border-bottom:2px solid #cbd5e1;color:#0f172a;">Activated Subject &amp; 1-Hour Slots</th>
-                    <th style="text-align:right;padding:10px 12px;border-bottom:2px solid #cbd5e1;color:#0f172a;">Hours</th>
+                    <th style="text-align:left;padding:10px 12px;border-bottom:2px solid #cbd5e1;color:#0f172a;">${colHeaderLeft}</th>
+                    <th style="text-align:right;padding:10px 12px;border-bottom:2px solid #cbd5e1;color:#0f172a;">${colHeaderRight}</th>
                   </tr>
                 </thead>
                 <tbody>${itemsHtml}</tbody>

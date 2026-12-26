@@ -19,6 +19,7 @@ import Signup from "./pages/Signup";
 import ResetPassword from "./pages/ResetPassword";
 import Dashboard from "./pages/dashboard/Dashboard";
 import StudyPlanSetup from "./pages/dashboard/StudyPlanSetup";
+import Programs from "./pages/dashboard/Programs";
 import Invoices from "./pages/dashboard/Invoices";
 import Quizzes from "./pages/dashboard/Quizzes";
 import SuperAdmin from "./pages/dashboard/SuperAdmin";
@@ -60,6 +61,14 @@ export default function App() {
                 element={
                   <ProtectedRoute>
                     <StudyPlanSetup />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/dashboard/programs"
+                element={
+                  <ProtectedRoute>
+                    <Programs />
                   </ProtectedRoute>
                 }
               />

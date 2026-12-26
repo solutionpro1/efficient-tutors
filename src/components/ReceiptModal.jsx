@@ -10,6 +10,15 @@ function formatNgnPdf(amount) {
   return `NGN ${Number(amount || 0).toLocaleString("en-NG")}`;
 }
 
+function formatDurationLabel(mins = 60) {
+  const m = Number(mins) || 60;
+  if (m === 60) return "1 hr";
+  if (m === 90) return "1 hr 30 mins";
+  if (m === 120) return "2 hrs";
+  if (m % 60 === 0) return `${m / 60} hrs`;
+  return `${m} mins`;
+}
+
 function format12Hour(timeStr = "") {
   if (!timeStr) return "";
   const [hRaw, m] = timeStr.slice(0, 5).split(":").map(Number);
@@ -41,6 +50,29 @@ export default function ReceiptModal({ receipt, onClose }) {
       ? "PAID (Manual Confirmation)"
       : "PAID (Paystack)";
 
+  const isGroupReceipt = Boolean(
+    receipt.group_enrollment_id ||
+      (receipt.enrollment_type && receipt.enrollment_type !== "one_on_one")
+  );
+  const trackLabel =
+    receipt.enrollment_type === "general_class"
+      ? "General Class"
+      : receipt.enrollment_type === "program"
+      ? "Exam Program"
+      : "1-on-1 Private";
+
+  const items = receipt.items || [];
+  const billingCycleLabel =
+    items[0]?.billing_cycle_label || "Fixed Package";
+
+  const footerMetaPdf = isGroupReceipt
+    ? `${trackLabel} • ${billingCycleLabel}`
+    : `Total Hours: ${receipt.total_hours || 0} hrs/month${
+        Number(receipt.hourly_rate_ngn) > 0
+          ? ` @ ${formatNgnPdf(receipt.hourly_rate_ngn)}/hr`
+          : ""
+      }`;
+
   function handleDownloadPdf() {
     const doc = new jsPDF({ unit: "mm", format: "a4" });
     const pageWidth = doc.internal.pageSize.getWidth();
@@ -67,7 +99,7 @@ export default function ReceiptModal({ receipt, onClose }) {
     doc.setTextColor(203, 213, 225);
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9);
-    doc.text(`Paid on: ${paidDateText}`, margin, 31);
+    doc.text(`Paid on: ${paidDateText}  •  ${trackLabel}`, margin, 31);
 
     // Info Cards
     let y = 46;
@@ -127,14 +159,29 @@ export default function ReceiptModal({ receipt, onClose }) {
     doc.setTextColor(15, 23, 42);
     doc.setFont("helvetica", "bold");
     doc.setFontSize(8.5);
-    doc.text("SUBJECT & 1-HOUR APPOINTMENTS", margin + 3, y + 6);
-    doc.text("FREQUENCY", margin + 115, y + 6);
-    doc.text("HOURS", pageWidth - margin - 3, y + 6, { align: "right" });
+    doc.text(
+      isGroupReceipt
+        ? "PROGRAM / CLASS & SCHEDULE"
+        : "SUBJECT & SESSION SLOTS",
+      margin + 3,
+      y + 6
+    );
+    doc.text(
+      isGroupReceipt ? "TRACK" : "SESSIONS",
+      margin + 110,
+      y + 6
+    );
+    doc.text(
+      isGroupReceipt ? "PLAN" : "HOURS",
+      pageWidth - margin - 3,
+      y + 6,
+      { align: "right" }
+    );
 
     y += 14;
 
-    (receipt.items || []).forEach((item) => {
-      if (y > 250) {
+    items.forEach((item) => {
+      if (y > 248) {
         doc.addPage();
         y = 20;
       }
@@ -142,23 +189,48 @@ export default function ReceiptModal({ receipt, onClose }) {
       doc.setFont("helvetica", "bold");
       doc.setFontSize(10);
       doc.setTextColor(15, 23, 42);
-      doc.text(String(item.subject_name || "Subject"), margin + 3, y);
+      const titleLines = doc.splitTextToSize(
+        String(item.subject_name || receipt.class_title || "Subject"),
+        102
+      );
+      doc.text(titleLines, margin + 3, y);
 
       doc.setFont("helvetica", "normal");
-      doc.setFontSize(9);
+      doc.setFontSize(8.5);
       doc.setTextColor(51, 65, 85);
-      const freqText = `${item.contacts_count} / ${
-        item.frequency_type === "weekly" ? "week" : "month"
-      }`;
-      doc.text(freqText, margin + 115, y);
+      const midText = isGroupReceipt
+        ? trackLabel
+        : `${item.contacts_count}/${
+            item.frequency_type === "weekly" ? "wk" : "mo"
+          } (${formatDurationLabel(item.duration_minutes)})`;
+      doc.text(midText, margin + 110, y);
 
       doc.setFont("helvetica", "bold");
       doc.setTextColor(15, 23, 42);
-      doc.text(`${item.monthly_hours} hrs`, pageWidth - margin - 3, y, {
+      const rightText = isGroupReceipt
+        ? String(item.billing_cycle_label || "Package")
+        : `${item.monthly_hours || 0} hrs`;
+      doc.text(rightText, pageWidth - margin - 3, y, {
         align: "right",
       });
 
-      y += 5;
+      y += Math.max(5, titleLines.length * 4.5 + 1);
+
+      if (
+        isGroupReceipt &&
+        Array.isArray(item.selected_subjects) &&
+        item.selected_subjects.length > 0
+      ) {
+        doc.setFont("helvetica", "normal");
+        doc.setFontSize(8.5);
+        doc.setTextColor(15, 23, 42);
+        const subjLines = doc.splitTextToSize(
+          `Subjects: ${item.selected_subjects.join(", ")}`,
+          contentWidth - 8
+        );
+        doc.text(subjLines, margin + 5, y);
+        y += subjLines.length * 4.2 + 1;
+      }
 
       doc.setFont("helvetica", "normal");
       doc.setFontSize(8.5);
@@ -194,11 +266,7 @@ export default function ReceiptModal({ receipt, onClose }) {
     doc.setTextColor(203, 213, 225);
     doc.setFont("helvetica", "normal");
     doc.setFontSize(9);
-    doc.text(
-      `Total Hours: ${receipt.total_hours || 0} hrs/month @ ${formatNgnPdf(receipt.hourly_rate_ngn)}/hr`,
-      margin + 5,
-      y + 13
-    );
+    doc.text(footerMetaPdf, margin + 5, y + 13);
 
     doc.setTextColor(212, 175, 55);
     doc.setFont("helvetica", "bold");
@@ -214,6 +282,10 @@ export default function ReceiptModal({ receipt, onClose }) {
     y += 30;
 
     if (receipt.admin_note) {
+      if (y > 265) {
+        doc.addPage();
+        y = 20;
+      }
       doc.setTextColor(71, 85, 105);
       doc.setFont("helvetica", "normal");
       doc.setFontSize(8.5);
@@ -238,7 +310,7 @@ export default function ReceiptModal({ receipt, onClose }) {
   }
 
   function handlePrintSamePage() {
-    const rowsHtml = (receipt.items || [])
+    const rowsHtml = items
       .map((item) => {
         const slots = (item.appointments || [])
           .map((a) => {
@@ -250,22 +322,50 @@ export default function ReceiptModal({ receipt, onClose }) {
           })
           .join("");
 
+        const subjectsLine =
+          isGroupReceipt &&
+          Array.isArray(item.selected_subjects) &&
+          item.selected_subjects.length > 0
+            ? `<div style="font-size:12px;color:#0f172a;margin-top:3px;"><strong>Subjects:</strong> ${escapeHtml(item.selected_subjects.join(", "))}</div>`
+            : "";
+
+        const midCell = isGroupReceipt
+          ? escapeHtml(trackLabel)
+          : `${item.contacts_count} / ${
+              item.frequency_type === "weekly" ? "week" : "month"
+            }<div style="font-size:11px;color:#64748b;">${escapeHtml(
+              formatDurationLabel(item.duration_minutes)
+            )} each</div>`;
+
+        const rightCell = isGroupReceipt
+          ? escapeHtml(item.billing_cycle_label || "Package")
+          : `${item.monthly_hours || 0} hrs`;
+
         return `
           <tr>
             <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;">
               <div style="font-weight:700;color:#0f172a;">${escapeHtml(item.subject_name)}</div>
-              <div style="font-size:12px;color:#475569;margin-top:4px;">${slots}</div>
+              ${subjectsLine}
+              ${slots ? `<div style="font-size:12px;color:#475569;margin-top:4px;">${slots}</div>` : ""}
             </td>
             <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;font-size:13px;color:#334155;">
-              ${item.contacts_count} / ${item.frequency_type === "weekly" ? "week" : "month"}
+              ${midCell}
             </td>
             <td style="padding:10px 8px;border-bottom:1px solid #e2e8f0;text-align:right;font-weight:700;color:#0f172a;">
-              ${item.monthly_hours} hrs
+              ${rightCell}
             </td>
           </tr>
         `;
       })
       .join("");
+
+    const footerMetaHtml = isGroupReceipt
+      ? `<strong>${escapeHtml(trackLabel)}</strong> • ${escapeHtml(billingCycleLabel)}`
+      : `Total: <strong>${receipt.total_hours || 0} hrs/month</strong>${
+          Number(receipt.hourly_rate_ngn) > 0
+            ? ` @ ${formatNairaHtml(receipt.hourly_rate_ngn)}/hr`
+            : ""
+        }`;
 
     const styleId = "et-receipt-print-style";
     if (!document.getElementById(styleId)) {
@@ -313,7 +413,7 @@ export default function ReceiptModal({ receipt, onClose }) {
             ${escapeHtml(receiptNo)}
           </div>
           <div style="font-size:12px;color:#cbd5e1;margin-top:4px;">
-            Paid on ${escapeHtml(paidDateText)}
+            Paid on ${escapeHtml(paidDateText)} • ${escapeHtml(trackLabel)}
           </div>
         </div>
         <div style="padding:22px 26px;">
@@ -334,9 +434,9 @@ export default function ReceiptModal({ receipt, onClose }) {
           <table style="width:100%;border-collapse:collapse;margin-bottom:18px;">
             <thead>
               <tr>
-                <th style="text-align:left;font-size:11px;text-transform:uppercase;color:#64748b;padding:8px;border-bottom:2px solid #cbd5e1;">Subject &amp; 1-Hour Slots</th>
-                <th style="text-align:left;font-size:11px;text-transform:uppercase;color:#64748b;padding:8px;border-bottom:2px solid #cbd5e1;">Frequency</th>
-                <th style="text-align:right;font-size:11px;text-transform:uppercase;color:#64748b;padding:8px;border-bottom:2px solid #cbd5e1;">Monthly Hours</th>
+                <th style="text-align:left;font-size:11px;text-transform:uppercase;color:#64748b;padding:8px;border-bottom:2px solid #cbd5e1;">${isGroupReceipt ? "Program / Class &amp; Schedule" : "Subject &amp; Session Slots"}</th>
+                <th style="text-align:left;font-size:11px;text-transform:uppercase;color:#64748b;padding:8px;border-bottom:2px solid #cbd5e1;">${isGroupReceipt ? "Track" : "Frequency"}</th>
+                <th style="text-align:right;font-size:11px;text-transform:uppercase;color:#64748b;padding:8px;border-bottom:2px solid #cbd5e1;">${isGroupReceipt ? "Plan" : "Monthly Hours"}</th>
               </tr>
             </thead>
             <tbody>${rowsHtml}</tbody>
@@ -344,7 +444,7 @@ export default function ReceiptModal({ receipt, onClose }) {
 
           <div style="display:flex;justify-content:space-between;align-items:center;padding-top:14px;border-top:2px solid #0f172a;">
             <div style="font-size:13px;color:#475569;">
-              Total: <strong>${receipt.total_hours || 0} hrs/month</strong> @ ${formatNairaHtml(receipt.hourly_rate_ngn)}/hr
+              ${footerMetaHtml}
             </div>
             <div style="text-align:right;">
               <div style="font-size:10px;font-weight:700;color:#64748b;text-transform:uppercase;">Total Paid</div>
@@ -362,7 +462,6 @@ export default function ReceiptModal({ receipt, onClose }) {
     };
     window.addEventListener("afterprint", cleanup);
 
-    // Synchronous call preserves mobile tap gesture
     window.print();
     setTimeout(cleanup, 4000);
   }
@@ -382,7 +481,12 @@ export default function ReceiptModal({ receipt, onClose }) {
             <p className="text-[11px] uppercase tracking-widest text-gold font-bold">
               {SITE.brandName} • Official Payment Receipt
             </p>
-            <h2 className="text-2xl font-bold text-white mt-1">{receiptNo}</h2>
+            <div className="flex flex-wrap items-center gap-2 mt-1">
+              <h2 className="text-2xl font-bold text-white">{receiptNo}</h2>
+              <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-gold text-[10px] font-bold uppercase tracking-wider">
+                {trackLabel}
+              </span>
+            </div>
             <p className="text-xs text-cream/75 mt-1">Paid on {paidDateText}</p>
           </div>
 
@@ -448,56 +552,81 @@ export default function ReceiptModal({ receipt, onClose }) {
 
           <div className="space-y-3">
             <p className="text-xs uppercase tracking-wider font-bold text-navy/60">
-              Activated Subjects &amp; 1-Hour Appointments
+              {isGroupReceipt
+                ? "Activated Program / Class & Schedule"
+                : "Activated Subjects & Session Appointments"}
             </p>
-            {(receipt.items || []).map((item, idx) => (
+            {items.map((item, idx) => (
               <div
                 key={idx}
                 className="p-4 rounded-2xl bg-cream/50 border border-navy/10 space-y-2"
               >
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex items-start justify-between gap-2">
                   <div>
                     <p className="font-bold text-navy text-sm">
                       {item.subject_name}
                     </p>
-                    <p className="text-xs text-ink/70">
-                      {item.contacts_count}{" "}
-                      {item.contacts_count === 1 ? "contact" : "contacts"} /{" "}
-                      {item.frequency_type === "weekly" ? "week" : "month"} • 1
-                      hr each
-                    </p>
+                    {isGroupReceipt ? (
+                      <p className="text-xs text-ink/70 mt-0.5">
+                        {Array.isArray(item.selected_subjects) &&
+                        item.selected_subjects.length > 0
+                          ? `Subjects: ${item.selected_subjects.join(", ")}`
+                          : item.billing_cycle_label || "Fixed Package"}
+                      </p>
+                    ) : (
+                      <p className="text-xs text-ink/70 mt-0.5">
+                        {item.contacts_count}{" "}
+                        {item.contacts_count === 1 ? "session" : "sessions"} /{" "}
+                        {item.frequency_type === "weekly" ? "week" : "month"} •{" "}
+                        {formatDurationLabel(item.duration_minutes)} each
+                      </p>
+                    )}
                   </div>
-                  <span className="px-2.5 py-1 rounded-lg bg-white border border-navy/10 text-xs font-bold text-navy">
-                    {item.monthly_hours} hrs/mo
+                  <span className="px-2.5 py-1 rounded-lg bg-white border border-navy/10 text-xs font-bold text-navy shrink-0">
+                    {isGroupReceipt
+                      ? item.billing_cycle_label || "Package"
+                      : `${item.monthly_hours || 0} hrs/mo`}
                   </span>
                 </div>
 
-                <div className="space-y-1">
-                  {(item.appointments || []).map((a, i) => (
-                    <div
-                      key={i}
-                      className="flex items-center justify-between text-xs bg-white px-3 py-1.5 rounded-lg border border-navy/10"
-                    >
-                      <span className="font-semibold text-navy">
-                        {a.frequency_type === "weekly"
-                          ? `Every ${a.day_of_week}`
-                          : a.appointment_date}
-                      </span>
-                      <span className="inline-flex items-center gap-1 font-mono text-[11px] text-gold font-bold">
-                        <Clock className="w-3 h-3" />
-                        {format12Hour(a.start_time)}–{format12Hour(a.end_time)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
+                {(item.appointments || []).length > 0 && (
+                  <div className="space-y-1">
+                    {item.appointments.map((a, i) => (
+                      <div
+                        key={i}
+                        className="flex items-center justify-between text-xs bg-white px-3 py-1.5 rounded-lg border border-navy/10"
+                      >
+                        <span className="font-semibold text-navy">
+                          {a.frequency_type === "weekly"
+                            ? `Every ${a.day_of_week}`
+                            : a.appointment_date}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-mono text-[11px] text-gold font-bold">
+                          <Clock className="w-3 h-3" />
+                          {format12Hour(a.start_time)}–
+                          {format12Hour(a.end_time)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             ))}
           </div>
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-navy/10">
             <p className="text-xs text-ink/70">
-              Total: <strong>{receipt.total_hours || 0} hrs/month</strong> @{" "}
-              {formatNairaHtml(receipt.hourly_rate_ngn)}/hr
+              {isGroupReceipt ? (
+                <>
+                  <strong>{trackLabel}</strong> • {billingCycleLabel}
+                </>
+              ) : (
+                <>
+                  Total: <strong>{receipt.total_hours || 0} hrs/month</strong>
+                  {Number(receipt.hourly_rate_ngn) > 0 &&
+                    ` @ ${formatNairaHtml(receipt.hourly_rate_ngn)}/hr`}
+                </>
+              )}
             </p>
             <div className="sm:text-right">
               <p className="text-[11px] uppercase font-bold text-navy/60">

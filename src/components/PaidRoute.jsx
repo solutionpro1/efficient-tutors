@@ -1,6 +1,13 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Lock, Receipt, Calendar, ArrowLeft, Clock } from "lucide-react";
+import {
+  Lock,
+  Receipt,
+  Calendar,
+  ArrowLeft,
+  Clock,
+  Layers,
+} from "lucide-react";
 import { useAuth } from "../lib/AuthContext";
 import { supabase } from "../lib/supabase";
 
@@ -13,12 +20,18 @@ export default function PaidRoute({ children }) {
     hasPendingPlan: false,
   });
 
-  const isPrivileged = ["admin", "super_admin", "tutor"].includes(profile?.role);
+  const isPrivileged = ["admin", "super_admin", "tutor"].includes(
+    profile?.role
+  );
 
   useEffect(() => {
     if (authLoading) return;
     if (!user || isPrivileged) {
-      setState({ unlocked: true, hasUnpaidInvoice: false, hasPendingPlan: false });
+      setState({
+        unlocked: true,
+        hasUnpaidInvoice: false,
+        hasPendingPlan: false,
+      });
       setChecking(false);
       return;
     }
@@ -27,29 +40,41 @@ export default function PaidRoute({ children }) {
 
     async function checkAccess() {
       setChecking(true);
-      const [{ data: plans }, { data: invoices }] = await Promise.all([
-        supabase
-          .from("student_course_plans")
-          .select("status")
-          .eq("student_id", user.id),
-        supabase
-          .from("invoices")
-          .select("status")
-          .eq("student_id", user.id),
-      ]);
+      const [{ data: plans }, { data: invoices }, { data: groupEnrollments }] =
+        await Promise.all([
+          supabase
+            .from("student_course_plans")
+            .select("status")
+            .eq("student_id", user.id),
+          supabase
+            .from("invoices")
+            .select("status")
+            .eq("student_id", user.id),
+          supabase
+            .from("group_enrollments")
+            .select("status")
+            .eq("student_id", user.id),
+        ]);
 
       if (cancelled) return;
 
       const planList = plans || [];
       const invList = invoices || [];
+      const groupList = groupEnrollments || [];
 
       const hasPaidInvoice = invList.some((i) => i.status === "paid");
-      const hasActivePlan = planList.some((p) => p.status === "active");
-      const hasUnpaidInvoice = invList.some((i) => i.status === "unpaid");
+      const hasActivePlan = planList.some((p) =>
+        ["active", "confirmed"].includes(p.status)
+      );
+      const hasActiveGroup = groupList.some((g) => g.status === "active");
+
+      const hasUnpaidInvoice =
+        invList.some((i) => i.status === "unpaid") ||
+        groupList.some((g) => g.status === "pending_payment");
       const hasPendingPlan = planList.length > 0;
 
       setState({
-        unlocked: hasPaidInvoice || hasActivePlan,
+        unlocked: hasPaidInvoice || hasActivePlan || hasActiveGroup,
         hasUnpaidInvoice,
         hasPendingPlan,
       });
@@ -83,39 +108,57 @@ export default function PaidRoute({ children }) {
 
         <div className="space-y-2">
           <span className="text-xs uppercase tracking-widest text-gold font-bold">
-            Enrollment Required
+            Active Enrollment Required
           </span>
           <h1 className="text-2xl sm:text-3xl font-bold text-navy">
-            Portal Locked Until Payment
+            Unlock Your Learning Portal
           </h1>
           <p className="text-sm text-ink/75 leading-relaxed">
             {state.hasUnpaidInvoice
-              ? "Your subject schedule has been approved! Complete your invoice payment to activate your 1-hour appointments and unlock Live Classes, CBT Quizzes, and Tutor Chat."
+              ? "You have an unpaid invoice ready. Complete payment now to activate your classes and unlock Live Classes, CBT Quizzes, and Tutor Chat."
               : state.hasPendingPlan
-              ? "Your subjects and 1-hour contact appointments are currently under admin review. Once approved, your invoice will appear here so you can unlock full portal access."
-              : "Submit your subjects and preferred 1-hour contact appointments first. Once approved and paid, your full learning portal unlocks automatically."}
+              ? "Your 1-on-1 schedule is currently under admin review. While waiting for your invoice, you can also enroll in an open Exam Program or General Class immediately."
+              : "Enroll in an Exam Program or General Class for instant access, or build a custom 1-on-1 private study schedule to unlock your learning portal."}
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+        <div className="flex flex-col sm:flex-row flex-wrap items-center justify-center gap-3 pt-2">
           {state.hasUnpaidInvoice ? (
             <Link
               to="/dashboard/invoices"
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors"
             >
-              <Receipt className="w-4 h-4 text-gold" /> View Invoice &amp; Pay Now
+              <Receipt className="w-4 h-4 text-gold" /> View Invoice &amp; Pay
+              Now
             </Link>
           ) : state.hasPendingPlan ? (
-            <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
-              <Clock className="w-4 h-4" /> Awaiting Admin Approval &amp; Invoice
-            </div>
+            <>
+              <div className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
+                <Clock className="w-4 h-4" /> 1-on-1 Awaiting Admin Approval
+              </div>
+              <Link
+                to="/dashboard/programs"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors"
+              >
+                <Layers className="w-4 h-4 text-gold" /> Browse Programs &amp;
+                Classes
+              </Link>
+            </>
           ) : (
-            <Link
-              to="/dashboard/study-plan"
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors"
-            >
-              <Calendar className="w-4 h-4 text-gold" /> Set Up Subjects &amp; Schedule
-            </Link>
+            <>
+              <Link
+                to="/dashboard/programs"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors"
+              >
+                <Layers className="w-4 h-4 text-gold" /> Programs &amp; Classes
+              </Link>
+              <Link
+                to="/dashboard/study-plan"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gold/20 text-navy text-sm font-bold hover:bg-gold/30 transition-colors"
+              >
+                <Calendar className="w-4 h-4" /> 1-on-1 Private Plan
+              </Link>
+            </>
           )}
 
           <Link

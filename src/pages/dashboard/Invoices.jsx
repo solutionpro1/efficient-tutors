@@ -8,13 +8,39 @@ import {
   Clock,
   AlertCircle,
   X,
+  Layers,
+  Calendar,
 } from "lucide-react";
 import { useAuth } from "../../lib/AuthContext";
 import { supabase } from "../../lib/supabase";
 import ReceiptModal from "../../components/ReceiptModal";
 
+const TRACK_BADGES = {
+  one_on_one: {
+    label: "1-on-1 Private",
+    cls: "bg-navy/5 text-navy border-navy/10",
+  },
+  program: {
+    label: "Exam Program",
+    cls: "bg-navy text-gold border-navy",
+  },
+  general_class: {
+    label: "General Class",
+    cls: "bg-sky-100 text-sky-900 border-sky-200",
+  },
+};
+
 function formatNaira(amount) {
   return `₦${Number(amount || 0).toLocaleString("en-NG")}`;
+}
+
+function formatDurationLabel(mins = 60) {
+  const m = Number(mins) || 60;
+  if (m === 60) return "1 hr";
+  if (m === 90) return "1 hr 30 mins";
+  if (m === 120) return "2 hrs";
+  if (m % 60 === 0) return `${m / 60} hrs`;
+  return `${m} mins`;
 }
 
 function format12Hour(timeStr = "") {
@@ -89,7 +115,7 @@ export default function Invoices() {
         setTestModal(null);
         setFeedback({
           type: "success",
-          text: `Payment confirmed! Receipt ${payload.invoice?.receipt_number || ""} is ready and your portal is now unlocked.`,
+          text: `Payment confirmed! Receipt ${payload.invoice?.receipt_number || ""} is ready and your enrollment is now active.`,
         });
         await loadInvoices();
         if (payload.invoice) {
@@ -151,6 +177,7 @@ export default function Invoices() {
           reference: payload.reference,
           amount_ngn: payload.amount_ngn,
           invoice_number: payload.invoice_number,
+          title: invoice.class_title || "",
         });
       }
     } catch (err) {
@@ -178,17 +205,25 @@ export default function Invoices() {
             Invoices &amp; Official Receipts
           </h1>
           <p className="text-sm text-ink/70 mt-1">
-            Pay your approved tutoring schedule invoice to unlock Live Classes,
-            CBT Quizzes, and Tutor Chat.
+            Manage billing across your 1-on-1 plans, Exam Programs, and General
+            Classes, and download PDF receipts anytime.
           </p>
         </div>
 
-        <Link
-          to="/dashboard/study-plan"
-          className="px-4 py-2.5 rounded-xl border border-navy/15 text-navy text-xs sm:text-sm font-bold hover:border-gold transition-colors self-start sm:self-auto"
-        >
-          View My Schedule
-        </Link>
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <Link
+            to="/dashboard/programs"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-navy text-xs font-bold hover:border-gold transition-colors"
+          >
+            <Layers className="w-3.5 h-3.5 text-gold" /> Programs &amp; Classes
+          </Link>
+          <Link
+            to="/dashboard/study-plan"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-navy text-xs font-bold hover:border-gold transition-colors"
+          >
+            <Calendar className="w-3.5 h-3.5 text-gold" /> 1-on-1 Schedule
+          </Link>
+        </div>
       </div>
 
       {/* Feedback */}
@@ -211,7 +246,7 @@ export default function Invoices() {
 
       {verifying && (
         <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm font-semibold">
-          Verifying your payment and unlocking your portal...
+          Verifying your payment and activating your classes...
         </div>
       )}
 
@@ -226,19 +261,37 @@ export default function Invoices() {
             <Receipt className="w-10 h-10 text-gold mx-auto" />
             <h2 className="text-xl font-bold text-navy">No Invoices Yet</h2>
             <p className="text-sm text-ink/70 max-w-md mx-auto">
-              Once you submit your subjects and 1-hour contact appointments and
-              our admin approves your schedule, your invoice will appear here.
+              Enroll in an Exam Program or General Class for instant checkout,
+              or submit a 1-on-1 private study schedule for admin approval.
             </p>
-            <Link
-              to="/dashboard/study-plan"
-              className="inline-block mt-2 px-5 py-2.5 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light"
-            >
-              Open Study Plan Builder
-            </Link>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
+              <Link
+                to="/dashboard/programs"
+                className="px-5 py-2.5 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light"
+              >
+                Browse Programs &amp; Classes
+              </Link>
+              <Link
+                to="/dashboard/study-plan"
+                className="px-5 py-2.5 rounded-xl border border-navy/15 text-navy text-sm font-bold hover:border-gold"
+              >
+                Open 1-on-1 Builder
+              </Link>
+            </div>
           </div>
         ) : (
           invoices.map((inv) => {
             const isPaid = inv.status === "paid";
+            const isGroupInvoice = Boolean(
+              inv.group_enrollment_id ||
+                (inv.enrollment_type && inv.enrollment_type !== "one_on_one")
+            );
+            const track =
+              TRACK_BADGES[inv.enrollment_type] || TRACK_BADGES.one_on_one;
+            const items = inv.items || [];
+            const billingCycleLabel =
+              items[0]?.billing_cycle_label || "Fixed Package";
+
             return (
               <div
                 key={inv.id}
@@ -251,6 +304,11 @@ export default function Invoices() {
                         {inv.invoice_number}
                       </h2>
                       <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${track.cls}`}
+                      >
+                        {track.label}
+                      </span>
+                      <span
                         className={`px-3 py-0.5 rounded-full text-xs font-bold border ${
                           isPaid
                             ? "bg-emerald-50 text-emerald-800 border-emerald-200"
@@ -260,16 +318,29 @@ export default function Invoices() {
                         }`}
                       >
                         {isPaid
-                          ? "Paid • Portal Active"
+                          ? "Paid • Active"
                           : inv.status === "cancelled"
                           ? "Cancelled"
                           : "Awaiting Payment"}
                       </span>
                     </div>
+
+                    {inv.class_title && (
+                      <p className="text-sm font-bold text-navy/90 mt-1">
+                        {inv.class_title}
+                      </p>
+                    )}
+
                     <p className="text-xs text-ink/70 mt-1">
                       Issued {new Date(inv.created_at).toLocaleDateString()}
                       {inv.due_date && !isPaid && ` • Due ${inv.due_date}`}
-                      {` • ${inv.total_hours} hrs/month (${formatNaira(inv.hourly_rate_ngn)}/hr)`}
+                      {isGroupInvoice
+                        ? ` • ${billingCycleLabel}`
+                        : ` • ${inv.total_hours || 0} hrs/month${
+                            Number(inv.hourly_rate_ngn) > 0
+                              ? ` (${formatNaira(inv.hourly_rate_ngn)}/hr)`
+                              : ""
+                          }`}
                     </p>
                   </div>
 
@@ -284,45 +355,79 @@ export default function Invoices() {
                 </div>
 
                 {/* Line Items */}
-                <div className="grid sm:grid-cols-2 gap-3">
-                  {(inv.items || []).map((item, idx) => (
+                <div
+                  className={`grid gap-3 ${
+                    items.length > 1 ? "sm:grid-cols-2" : "grid-cols-1"
+                  }`}
+                >
+                  {items.map((item, idx) => (
                     <div
                       key={idx}
-                      className="p-4 rounded-2xl bg-cream/70 border border-navy/10 space-y-1.5"
+                      className="p-4 rounded-2xl bg-cream/70 border border-navy/10 space-y-2"
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="font-bold text-navy text-sm">
-                          {item.subject_name}
-                        </p>
-                        <span className="text-xs font-bold text-gold">
-                          {item.monthly_hours} hrs/mo
-                        </span>
-                      </div>
-                      <p className="text-xs text-ink/70">
-                        {item.contacts_count}{" "}
-                        {item.contacts_count === 1 ? "contact" : "contacts"} /{" "}
-                        {item.frequency_type === "weekly" ? "week" : "month"} •
-                        1 hr each
-                      </p>
-                      <div className="space-y-1 pt-1">
-                        {(item.appointments || []).map((a, i) => (
-                          <div
-                            key={i}
-                            className="flex items-center justify-between text-[11px] bg-white px-2.5 py-1 rounded-lg border border-navy/10"
-                          >
-                            <span className="font-semibold text-navy">
-                              {a.frequency_type === "weekly"
-                                ? `Every ${a.day_of_week}`
-                                : a.appointment_date}
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <p className="font-bold text-navy text-sm">
+                            {item.subject_name}
+                          </p>
+                          {isGroupInvoice ? (
+                            <p className="text-xs text-ink/70 mt-0.5">
+                              {Array.isArray(item.selected_subjects) &&
+                              item.selected_subjects.length > 0
+                                ? `Subjects: ${item.selected_subjects.join(", ")}`
+                                : item.billing_cycle_label || "Fixed Package"}
+                            </p>
+                          ) : (
+                            <p className="text-xs text-ink/70 mt-0.5">
+                              {item.contacts_count}{" "}
+                              {item.contacts_count === 1
+                                ? "session"
+                                : "sessions"}{" "}
+                              /{" "}
+                              {item.frequency_type === "weekly"
+                                ? "week"
+                                : "month"}{" "}
+                              • {formatDurationLabel(item.duration_minutes)}{" "}
+                              each
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <span className="text-xs font-bold text-gold block">
+                            {isGroupInvoice
+                              ? item.billing_cycle_label || "Package"
+                              : `${item.monthly_hours || 0} hrs/mo`}
+                          </span>
+                          {Number(item.subtotal_ngn) > 0 && (
+                            <span className="text-[11px] font-bold text-navy">
+                              {formatNaira(item.subtotal_ngn)}
                             </span>
-                            <span className="inline-flex items-center gap-1 font-mono text-gold font-bold">
-                              <Clock className="w-3 h-3" />
-                              {format12Hour(a.start_time)}–
-                              {format12Hour(a.end_time)}
-                            </span>
-                          </div>
-                        ))}
+                          )}
+                        </div>
                       </div>
+
+                      {(item.appointments || []).length > 0 && (
+                        <div className="space-y-1 pt-1">
+                          {item.appointments.map((a, i) => (
+                            <div
+                              key={i}
+                              className="flex items-center justify-between text-[11px] bg-white px-2.5 py-1 rounded-lg border border-navy/10"
+                            >
+                              <span className="font-semibold text-navy">
+                                {a.frequency_type === "weekly"
+                                  ? `Every ${a.day_of_week}`
+                                  : a.appointment_date}
+                              </span>
+                              <span className="inline-flex items-center gap-1 font-mono text-gold font-bold">
+                                <Clock className="w-3 h-3" />
+                                {format12Hour(a.start_time)}–
+                                {format12Hour(a.end_time)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -394,10 +499,18 @@ export default function Invoices() {
 
             <p className="text-xs text-ink/75 leading-relaxed">
               Live Paystack keys are not connected yet, so you can test the
-              complete invoice → payment → receipt → portal unlock flow below.
+              complete invoice → payment → receipt → activation flow below.
             </p>
 
             <div className="p-4 rounded-2xl bg-cream border border-navy/10 text-sm space-y-1.5">
+              {testModal.title && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-ink/70">Class / Program</span>
+                  <span className="font-bold text-navy text-right">
+                    {testModal.title}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-ink/70">Invoice</span>
                 <span className="font-bold text-navy">

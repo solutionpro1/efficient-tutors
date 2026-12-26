@@ -6,6 +6,7 @@ import {
   LayoutDashboard,
   Shield,
   Calendar,
+  Layers,
   Receipt,
   Video,
   ClipboardCheck,
@@ -84,7 +85,8 @@ export default function Navbar() {
       ]
     : [
         { name: "Overview", path: "/dashboard", end: true, icon: LayoutDashboard },
-        { name: "Schedule", path: "/dashboard/study-plan", icon: Calendar },
+        { name: "Programs", path: "/dashboard/programs", icon: Layers },
+        { name: "1-on-1", path: "/dashboard/study-plan", icon: Calendar },
         { name: "Invoices", path: "/dashboard/invoices", icon: Receipt },
         { name: "Live", path: "/dashboard/live", icon: Video },
         { name: "Quizzes", path: "/dashboard/quizzes", icon: ClipboardCheck },
@@ -136,14 +138,14 @@ export default function Navbar() {
                   to={item.path}
                   end={item.end}
                   className={({ isActive }) =>
-                    `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                    `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
                       isActive
                         ? "bg-navy text-cream shadow-sm"
                         : "text-navy/75 hover:text-navy hover:bg-navy/5"
                     }`
                   }
                 >
-                  <Icon className="w-3.5 h-3.5 text-gold" />
+                  <Icon className="w-3.5 h-3.5 text-gold shrink-0" />
                   {item.name}
                 </NavLink>
               );
