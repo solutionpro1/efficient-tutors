@@ -245,6 +245,7 @@ export default function StudyPlanSetup({ onComplete }) {
         .from("subjects")
         .select("*")
         .eq("is_active", true)
+        .eq("is_one_on_one_enabled", true)
         .order("category", { ascending: true })
         .order("name", { ascending: true }),
       supabase
@@ -260,7 +261,7 @@ export default function StudyPlanSetup({ onComplete }) {
     ]);
 
     if (subjErr) {
-      setError("Could not load available subjects: " + subjErr.message);
+      setError("Could not load available 1-on-1 subjects: " + subjErr.message);
     }
     if (planErr) {
       setError("Could not load your study plan: " + planErr.message);
@@ -1075,7 +1076,7 @@ export default function StudyPlanSetup({ onComplete }) {
             </section>
           )}
 
-          {/* ---------- STEP 2: PICK ADMIN-CREATED SUBJECTS ---------- */}
+          {/* ---------- STEP 2: PICK 1-ON-1 ENABLED SUBJECTS ---------- */}
           {step === 2 && (
             <section className="bg-white p-6 sm:p-8 rounded-3xl border border-navy/10 shadow-sm space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
@@ -1084,7 +1085,7 @@ export default function StudyPlanSetup({ onComplete }) {
                     Step 2 of 3 • {levelDisplay}
                   </span>
                   <h2 className="text-xl font-bold text-navy mt-0.5">
-                    Select Your Subjects
+                    Select Your 1-on-1 Subjects
                   </h2>
                   <p className="text-xs sm:text-sm text-ink/70 mt-1">
                     Each subject shows its official hourly rate in NGN (₦). You
@@ -1101,11 +1102,12 @@ export default function StudyPlanSetup({ onComplete }) {
                 <div className="py-12 px-6 text-center rounded-2xl bg-cream/60 border border-navy/10 space-y-3">
                   <BookOpen className="w-10 h-10 text-gold mx-auto" />
                   <h3 className="text-base font-bold text-navy">
-                    No Subjects Published Yet
+                    No 1-on-1 Subjects Published Yet
                   </h3>
                   <p className="text-xs sm:text-sm text-ink/70 max-w-md mx-auto">
-                    Our admin team is currently setting up available subjects
-                    and pricing. Please check back shortly or browse our open{" "}
+                    Our admin team is currently enabling subjects and hourly
+                    rates for 1-on-1 tutoring. Check back shortly or browse our
+                    open{" "}
                     <Link
                       to="/dashboard/programs"
                       className="font-bold text-navy underline"

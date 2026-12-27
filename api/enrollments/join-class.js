@@ -140,7 +140,7 @@ export default async function handler(req, res) {
       );
     }
 
-    // 3. Validate subjects according to class subject_mode
+    // 3. Validate subjects according to class subject_mode & allowed_subjects
     let finalSubjects = [];
     if (groupClass.subject_mode === "student_choice") {
       const requiredList = Array.isArray(groupClass.required_subjects)
@@ -148,11 +148,51 @@ export default async function handler(req, res) {
             .map((s) => String(s).trim())
             .filter(Boolean)
         : [];
+      const allowedList = Array.isArray(groupClass.allowed_subjects)
+        ? groupClass.allowed_subjects
+            .map((s) => String(s).trim())
+            .filter(Boolean)
+        : [];
       const incomingList = Array.isArray(selectedSubjects)
         ? selectedSubjects.map((s) => String(s).trim()).filter(Boolean)
         : [];
 
-      const mergedSet = new Set([...requiredList, ...incomingList]);
+      let permittedNames = [];
+      if (allowedList.length > 0) {
+        permittedNames = Array.from(new Set([...requiredList, ...allowedList]));
+      } else {
+        const activeSubjRes = await fetch(
+          `${supabaseUrl}/rest/v1/subjects?is_active=eq.true&select=name`,
+          { headers: adminHeaders(secretKey) }
+        );
+        const activeSubjRows = activeSubjRes.ok
+          ? await activeSubjRes.json()
+          : [];
+        const bankNames = Array.isArray(activeSubjRows)
+          ? activeSubjRows
+              .map((s) => String(s.name || "").trim())
+              .filter(Boolean)
+          : [];
+        permittedNames = Array.from(new Set([...requiredList, ...bankNames]));
+      }
+
+      const permittedByLower = new Map();
+      permittedNames.forEach((name) => {
+        permittedByLower.set(name.toLowerCase(), name);
+      });
+
+      const canonicalIncoming = [];
+      for (const rawName of incomingList) {
+        const canonical = permittedByLower.get(rawName.toLowerCase());
+        if (!canonical) {
+          return res.status(400).json({
+            error: `"${rawName}" is not an approved subject for ${groupClass.title}.`,
+          });
+        }
+        canonicalIncoming.push(canonical);
+      }
+
+      const mergedSet = new Set([...requiredList, ...canonicalIncoming]);
       finalSubjects = Array.from(mergedSet);
 
       const maxAllowed = Number(groupClass.max_subjects) || 4;

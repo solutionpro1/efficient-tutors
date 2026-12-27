@@ -28,6 +28,7 @@ import {
   GraduationCap,
   Layers,
   UserCheck,
+  Sliders,
 } from "lucide-react";
 import { useAuth } from "../../lib/AuthContext";
 import { supabase } from "../../lib/supabase";
@@ -122,9 +123,15 @@ const EMPTY_SUBJECT_FORM = {
   name: "",
   category: "Sciences",
   description: "",
+  is_active: true,
+};
+
+const EMPTY_ONE_ON_ONE_MODAL = {
+  isEdit: false,
+  subjectId: "",
+  subjectName: "",
   hourly_rate_ngn: 5000,
   weeks_per_month: 4,
-  is_active: true,
 };
 
 export default function SuperAdmin() {
@@ -133,6 +140,7 @@ export default function SuperAdmin() {
   const isSuperAdmin = profile?.role === "super_admin";
 
   const [activeSection, setActiveSection] = useState("overview");
+  const [oneOnOneSubTab, setOneOnOneSubTab] = useState("schedules"); // schedules | pricing
 
   const [users, setUsers] = useState([]);
   const [subjects, setSubjects] = useState([]);
@@ -158,6 +166,7 @@ export default function SuperAdmin() {
 
   const [loading, setLoading] = useState(true);
   const [subjectSearch, setSubjectSearch] = useState("");
+  const [subjectCategoryFilter, setSubjectCategoryFilter] = useState("All");
   const [planSearch, setPlanSearch] = useState("");
   const [planStatusFilter, setPlanStatusFilter] = useState("all");
   const [invoiceSearch, setInvoiceSearch] = useState("");
@@ -169,9 +178,11 @@ export default function SuperAdmin() {
   const [updatingPlanKey, setUpdatingPlanKey] = useState(null);
   const [updatingInvoiceId, setUpdatingInvoiceId] = useState(null);
   const [savingSubject, setSavingSubject] = useState(false);
+  const [savingOneOnOne, setSavingOneOnOne] = useState(false);
   const [togglingSubjectId, setTogglingSubjectId] = useState(null);
 
   const [subjectModal, setSubjectModal] = useState(null);
+  const [oneOnOneModal, setOneOnOneModal] = useState(null);
   const [invoiceDraft, setInvoiceDraft] = useState(null);
   const [sendingInvoice, setSendingInvoice] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState(null);
@@ -248,7 +259,7 @@ export default function SuperAdmin() {
       if (classQueryErr || classTutorErr || groupEnrollErr) {
         setClassesError(
           (classQueryErr || classTutorErr || groupEnrollErr)?.message ||
-            "Could not load Programs & General Classes. Run the Step 1 SQL migration in Supabase."
+            "Could not load Programs & General Classes."
         );
         setGroupClasses([]);
         setGroupClassTutors([]);
@@ -335,6 +346,15 @@ export default function SuperAdmin() {
     return map;
   }, [subjects]);
 
+  // Subjects enabled for 1-on-1 Learning vs. available to pick from Subject Bank dropdown
+  const oneOnOneSubjects = useMemo(() => {
+    return subjects.filter((s) => s.is_one_on_one_enabled);
+  }, [subjects]);
+
+  const availableForOneOnOneDropdown = useMemo(() => {
+    return subjects.filter((s) => s.is_active && !s.is_one_on_one_enabled);
+  }, [subjects]);
+
   const latestOneOnOneInvoiceByStudent = useMemo(() => {
     const map = {};
     invoices.forEach((inv) => {
@@ -356,7 +376,7 @@ export default function SuperAdmin() {
     const rate =
       Number(plan.hourly_rate_ngn) > 0
         ? Number(plan.hourly_rate_ngn)
-        : matchedSubject
+        : matchedSubject && Number(matchedSubject.hourly_rate_ngn) > 0
         ? Number(matchedSubject.hourly_rate_ngn)
         : Number(billingSettings.hourly_rate_ngn) || 5000;
 
@@ -478,14 +498,16 @@ export default function SuperAdmin() {
   const filteredSubjects = useMemo(() => {
     const term = subjectSearch.trim().toLowerCase();
     return subjects.filter((s) => {
-      if (!term) return true;
-      return (
+      const matchesCat =
+        subjectCategoryFilter === "All" || s.category === subjectCategoryFilter;
+      const matchesTerm =
+        !term ||
         String(s.name || "").toLowerCase().includes(term) ||
         String(s.category || "").toLowerCase().includes(term) ||
-        String(s.description || "").toLowerCase().includes(term)
-      );
+        String(s.description || "").toLowerCase().includes(term);
+      return matchesCat && matchesTerm;
     });
-  }, [subjects, subjectSearch]);
+  }, [subjects, subjectSearch, subjectCategoryFilter]);
 
   const filteredInvoices = useMemo(() => {
     const term = invoiceSearch.trim().toLowerCase();
@@ -521,6 +543,9 @@ export default function SuperAdmin() {
       (g) => g.hasPending
     ).length;
     const activeSubjects = subjects.filter((s) => s.is_active).length;
+    const activeOneOnOneSubjects = subjects.filter(
+      (s) => s.is_active && s.is_one_on_one_enabled
+    ).length;
     const activeClasses = groupClasses.filter((c) => c.is_active).length;
     const activeGroupEnrollments = groupEnrollments.filter(
       (e) => e.status === "active"
@@ -533,6 +558,7 @@ export default function SuperAdmin() {
     return {
       pendingStudents,
       activeSubjects,
+      activeOneOnOneSubjects,
       activeClasses,
       activeGroupEnrollments,
       unpaidInvoices,
@@ -550,7 +576,7 @@ export default function SuperAdmin() {
     newLeadsCount,
   ]);
 
-  // --- SUBJECT CRUD HANDLERS ---
+  // --- GENERAL LMS SUBJECT BANK CRUD HANDLERS ---
   async function handleSaveSubject(e) {
     e.preventDefault();
     if (!subjectModal) return;
@@ -565,38 +591,40 @@ export default function SuperAdmin() {
     setFeedback({ type: "", text: "" });
 
     try {
-      const payload = {
-        name: cleanName,
-        category: subjectModal.category || "General",
-        description: subjectModal.description.trim() || null,
-        hourly_rate_ngn: Math.max(
-          0,
-          Math.round(Number(subjectModal.hourly_rate_ngn) || 0)
-        ),
-        weeks_per_month: Math.min(
-          5,
-          Math.max(1, Math.round(Number(subjectModal.weeks_per_month) || 4))
-        ),
-        is_active: Boolean(subjectModal.is_active),
-        updated_at: new Date().toISOString(),
-      };
+      const nowIso = new Date().toISOString();
 
       if (subjectModal.id) {
+        // Preserve existing 1-on-1 pricing & toggle when editing general subject info
         const { error } = await supabase
           .from("subjects")
-          .update(payload)
+          .update({
+            name: cleanName,
+            category: subjectModal.category || "General",
+            description: subjectModal.description.trim() || null,
+            is_active: Boolean(subjectModal.is_active),
+            updated_at: nowIso,
+          })
           .eq("id", subjectModal.id);
         if (error) throw error;
         setFeedback({
           type: "success",
-          text: `Updated "${cleanName}" (${formatNaira(payload.hourly_rate_ngn)}/hr).`,
+          text: `Updated "${cleanName}" in the Subject Bank.`,
         });
       } else {
-        const { error } = await supabase.from("subjects").insert(payload);
+        const { error } = await supabase.from("subjects").insert({
+          name: cleanName,
+          category: subjectModal.category || "General",
+          description: subjectModal.description.trim() || null,
+          hourly_rate_ngn: 0,
+          weeks_per_month: 4,
+          is_one_on_one_enabled: false,
+          is_active: Boolean(subjectModal.is_active),
+          updated_at: nowIso,
+        });
         if (error) throw error;
         setFeedback({
           type: "success",
-          text: `Created subject "${cleanName}" (${formatNaira(payload.hourly_rate_ngn)}/hr).`,
+          text: `Added "${cleanName}" to the System Subject Bank. You can now pick it in 1-on-1 Learning or Programs & Classes.`,
         });
       }
 
@@ -635,13 +663,13 @@ export default function SuperAdmin() {
       setFeedback({
         type: "success",
         text: nextActive
-          ? `"${subj.name}" is now visible for student registration.`
-          : `"${subj.name}" is now hidden from new student registrations.`,
+          ? `"${subj.name}" is now active across the LMS.`
+          : `"${subj.name}" is now hidden across the LMS.`,
       });
     } catch (err) {
       setFeedback({
         type: "error",
-        text: err.message || "Could not update subject visibility.",
+        text: err.message || "Could not update subject status.",
       });
     } finally {
       setTogglingSubjectId(null);
@@ -650,7 +678,7 @@ export default function SuperAdmin() {
 
   async function handleDeleteSubject(subj) {
     const confirmed = window.confirm(
-      `Delete "${subj.name}" permanently? (Tip: Click Hide instead to keep history clean.)`
+      `Delete "${subj.name}" permanently from the Subject Bank? (Tip: Click Hide instead to preserve history.)`
     );
     if (!confirmed) return;
 
@@ -665,11 +693,124 @@ export default function SuperAdmin() {
       if (error) throw error;
 
       setSubjects((prev) => prev.filter((s) => s.id !== subj.id));
-      setFeedback({ type: "success", text: `Deleted subject "${subj.name}".` });
+      setFeedback({ type: "success", text: `Deleted "${subj.name}".` });
     } catch (err) {
       setFeedback({
         type: "error",
         text: err.message || "Could not delete subject.",
+      });
+    } finally {
+      setTogglingSubjectId(null);
+    }
+  }
+
+  // --- 1-ON-1 SUBJECT DROPDOWN ASSIGNMENT & PRICING ---
+  function openAssignOneOnOneModal() {
+    const firstAvailable = availableForOneOnOneDropdown[0];
+    setOneOnOneModal({
+      isEdit: false,
+      subjectId: firstAvailable?.id || "",
+      subjectName: firstAvailable?.name || "",
+      hourly_rate_ngn: 5000,
+      weeks_per_month: 4,
+    });
+  }
+
+  function openEditOneOnOneModal(subj) {
+    setOneOnOneModal({
+      isEdit: true,
+      subjectId: subj.id,
+      subjectName: subj.name,
+      hourly_rate_ngn: Number(subj.hourly_rate_ngn) || 5000,
+      weeks_per_month: Number(subj.weeks_per_month) || 4,
+    });
+  }
+
+  async function handleSaveOneOnOneSubject(e) {
+    e.preventDefault();
+    if (!oneOnOneModal?.subjectId) {
+      setFeedback({
+        type: "error",
+        text: "Please select a subject from the Subject Bank dropdown.",
+      });
+      return;
+    }
+
+    setSavingOneOnOne(true);
+    setFeedback({ type: "", text: "" });
+
+    try {
+      const rate = Math.max(
+        0,
+        Math.round(Number(oneOnOneModal.hourly_rate_ngn) || 0)
+      );
+      const weeks = Math.min(
+        5,
+        Math.max(1, Math.round(Number(oneOnOneModal.weeks_per_month) || 4))
+      );
+
+      const { error } = await supabase
+        .from("subjects")
+        .update({
+          is_one_on_one_enabled: true,
+          hourly_rate_ngn: rate,
+          weeks_per_month: weeks,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", oneOnOneModal.subjectId);
+
+      if (error) throw error;
+
+      const label =
+        subjectsById[oneOnOneModal.subjectId]?.name ||
+        oneOnOneModal.subjectName ||
+        "Subject";
+
+      setOneOnOneModal(null);
+      await loadAdminData();
+      setFeedback({
+        type: "success",
+        text: oneOnOneModal.isEdit
+          ? `Updated 1-on-1 rate for "${label}" (${formatNaira(rate)}/hr).`
+          : `Enabled "${label}" for 1-on-1 Tutoring at ${formatNaira(rate)}/hr.`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not save 1-on-1 subject pricing.",
+      });
+    } finally {
+      setSavingOneOnOne(false);
+    }
+  }
+
+  async function handleRemoveFromOneOnOne(subj) {
+    setTogglingSubjectId(`1on1:${subj.id}`);
+    setFeedback({ type: "", text: "" });
+
+    try {
+      const { error } = await supabase
+        .from("subjects")
+        .update({
+          is_one_on_one_enabled: false,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", subj.id);
+      if (error) throw error;
+
+      setSubjects((prev) =>
+        prev.map((s) =>
+          s.id === subj.id ? { ...s, is_one_on_one_enabled: false } : s
+        )
+      );
+      setFeedback({
+        type: "success",
+        text: `Removed "${subj.name}" from 1-on-1 registration (still kept in Subject Bank).`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not update 1-on-1 subject.",
       });
     } finally {
       setTogglingSubjectId(null);
@@ -1159,7 +1300,7 @@ export default function SuperAdmin() {
     { key: "overview", label: "Overview", icon: LayoutDashboard, badge: null },
     {
       key: "subjects",
-      label: "Subjects & Pricing",
+      label: "Subject Bank",
       icon: BookOpen,
       badge: kpis.activeSubjects,
     },
@@ -1171,7 +1312,7 @@ export default function SuperAdmin() {
     },
     {
       key: "schedules",
-      label: "1-on-1 Schedules",
+      label: "1-on-1 Learning",
       icon: Calendar,
       badge: kpis.pendingStudents > 0 ? kpis.pendingStudents : null,
       highlight: kpis.pendingStudents > 0,
@@ -1263,7 +1404,7 @@ export default function SuperAdmin() {
               onClick={() => setSubjectModal({ ...EMPTY_SUBJECT_FORM })}
               className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-gold/20 text-navy text-xs font-bold hover:bg-gold/30 transition-colors"
             >
-              <Plus className="w-4 h-4" /> Add New Subject
+              <Plus className="w-4 h-4" /> Add to Subject Bank
             </button>
             <button
               type="button"
@@ -1384,8 +1525,9 @@ export default function SuperAdmin() {
                     {profile?.full_name?.split(" ")[0] || "Admin"}
                   </h2>
                   <p className="text-xs sm:text-sm text-cream/75 mt-1">
-                    Manage 1-on-1 subjects, exam programs, general classes,
-                    tutor assignments, and Paystack billing from one hub.
+                    Add subjects once in your Subject Bank, then pick them by
+                    dropdown for 1-on-1 Learning, Exam Programs, and General
+                    Classes.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2 shrink-0">
@@ -1402,28 +1544,53 @@ export default function SuperAdmin() {
                     onClick={() => setSubjectModal({ ...EMPTY_SUBJECT_FORM })}
                     className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-gold text-navy text-xs sm:text-sm font-bold hover:opacity-95"
                   >
-                    <Plus className="w-4 h-4" /> Subject
+                    <Plus className="w-4 h-4" /> Add Subject
                   </button>
                 </div>
               </section>
 
+              {!loading && subjects.length === 0 && (
+                <section className="rounded-2xl bg-amber-50 border border-amber-200 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1">
+                    <p className="text-sm font-bold text-amber-950">
+                      Your Subject Bank is fresh and empty
+                    </p>
+                    <p className="text-xs text-amber-900/80">
+                      Start by adding the subjects offered in your LMS. Once
+                      added, you can pick them from a dropdown when setting up
+                      1-on-1 pricing, Exam Programs, or General Classes.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveSection("subjects");
+                      setSubjectModal({ ...EMPTY_SUBJECT_FORM });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-navy text-cream text-xs font-bold shrink-0"
+                  >
+                    <Plus className="w-4 h-4 text-gold" /> Add First Subject
+                  </button>
+                </section>
+              )}
+
               <section className="grid grid-cols-2 lg:grid-cols-4 gap-4">
                 <button
                   type="button"
-                  onClick={() => setActiveSection("schedules")}
+                  onClick={() => setActiveSection("subjects")}
                   className="text-left p-5 rounded-2xl bg-white border border-navy/10 shadow-sm hover:border-gold transition-colors"
                 >
                   <div className="flex items-center justify-between">
                     <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
-                      Pending 1-on-1
+                      Subject Bank
                     </p>
-                    <Calendar className="w-5 h-5 text-gold" />
+                    <BookOpen className="w-5 h-5 text-gold" />
                   </div>
                   <p className="text-3xl font-bold text-navy mt-2">
-                    {kpis.pendingStudents}
+                    {kpis.activeSubjects}
                   </p>
                   <p className="text-[11px] text-ink/60 mt-1">
-                    Awaiting approval &amp; invoice
+                    {kpis.activeOneOnOneSubjects} enabled for 1-on-1
                   </p>
                 </button>
 
@@ -1448,20 +1615,23 @@ export default function SuperAdmin() {
 
                 <button
                   type="button"
-                  onClick={() => setActiveSection("invoices")}
+                  onClick={() => {
+                    setActiveSection("schedules");
+                    setOneOnOneSubTab("schedules");
+                  }}
                   className="text-left p-5 rounded-2xl bg-white border border-navy/10 shadow-sm hover:border-gold transition-colors"
                 >
                   <div className="flex items-center justify-between">
                     <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
-                      Unpaid Invoices
+                      Pending 1-on-1
                     </p>
-                    <Receipt className="w-5 h-5 text-amber-600" />
+                    <Calendar className="w-5 h-5 text-amber-600" />
                   </div>
                   <p className="text-3xl font-bold text-amber-600 mt-2">
-                    {kpis.unpaidInvoices}
+                    {kpis.pendingStudents}
                   </p>
                   <p className="text-[11px] text-ink/60 mt-1">
-                    Across all tracks
+                    Awaiting approval &amp; invoice
                   </p>
                 </button>
 
@@ -1480,7 +1650,7 @@ export default function SuperAdmin() {
                     {formatNaira(kpis.paidRevenue)}
                   </p>
                   <p className="text-[11px] text-ink/60 mt-1">
-                    Confirmed tuition receipts
+                    {kpis.unpaidInvoices} unpaid invoices
                   </p>
                 </button>
               </section>
@@ -1498,7 +1668,10 @@ export default function SuperAdmin() {
                     </div>
                     <button
                       type="button"
-                      onClick={() => setActiveSection("schedules")}
+                      onClick={() => {
+                        setActiveSection("schedules");
+                        setOneOnOneSubTab("schedules");
+                      }}
                       className="text-xs font-bold text-gold hover:underline inline-flex items-center gap-1"
                     >
                       View all <ArrowRight className="w-3.5 h-3.5" />
@@ -1622,20 +1795,22 @@ export default function SuperAdmin() {
             </div>
           )}
 
-          {/* ================= 2. SUBJECTS & PRICING SECTION ================= */}
+          {/* ================= 2. CENTRAL LMS SUBJECT BANK ================= */}
           {activeSection === "subjects" && (
             <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                    1-on-1 Catalog &amp; Rates
+                    Central LMS Subject Catalog
                   </span>
                   <h2 className="text-2xl font-bold text-navy mt-0.5">
-                    Subjects &amp; Pricing Metrics
+                    System Subject Bank
                   </h2>
                   <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
-                    Only <strong>Active</strong> subjects appear for 1-on-1
-                    student registration and Program subject pickers.
+                    Add every subject offered on the platform once. Pick these
+                    subjects from a dropdown when setting up{" "}
+                    <strong>1-on-1 Learning</strong> or{" "}
+                    <strong>Programs &amp; Classes</strong>.
                   </p>
                 </div>
 
@@ -1644,7 +1819,7 @@ export default function SuperAdmin() {
                   onClick={() => setSubjectModal({ ...EMPTY_SUBJECT_FORM })}
                   className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light shrink-0"
                 >
-                  <Plus className="w-4 h-4 text-gold" /> Create Subject
+                  <Plus className="w-4 h-4 text-gold" /> Add Subject
                 </button>
               </div>
 
@@ -1655,28 +1830,48 @@ export default function SuperAdmin() {
                 </div>
               )}
 
-              <div className="relative max-w-sm">
-                <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={subjectSearch}
-                  onChange={(e) => setSubjectSearch(e.target.value)}
-                  placeholder="Search subjects or category..."
-                  className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full"
-                />
+              <div className="flex flex-col sm:flex-row gap-3">
+                <div className="relative flex-1 max-w-sm">
+                  <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={subjectSearch}
+                    onChange={(e) => setSubjectSearch(e.target.value)}
+                    placeholder="Search subjects..."
+                    className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full"
+                  />
+                </div>
+
+                <select
+                  value={subjectCategoryFilter}
+                  onChange={(e) => setSubjectCategoryFilter(e.target.value)}
+                  className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                >
+                  <option value="All">All Categories</option>
+                  {SUBJECT_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               {loading ? (
                 <div className="py-12 text-center text-sm text-navy/60">
-                  Loading subjects...
+                  Loading Subject Bank...
                 </div>
               ) : filteredSubjects.length === 0 ? (
                 <div className="py-12 text-center bg-cream/50 rounded-2xl border border-navy/10 space-y-3">
                   <BookOpen className="w-9 h-9 text-gold mx-auto" />
                   <p className="text-sm font-bold text-navy">
                     {subjects.length === 0
-                      ? "No subjects created yet"
+                      ? "No subjects in the Subject Bank yet"
                       : "No subjects match your search"}
+                  </p>
+                  <p className="text-xs text-ink/70 max-w-md mx-auto">
+                    Add subjects like Mathematics, English Language, Physics,
+                    Chemistry, IGCSE Biology, or SAT Prep so they appear in all
+                    dropdowns across the LMS.
                   </p>
                   {subjects.length === 0 && (
                     <button
@@ -1689,57 +1884,51 @@ export default function SuperAdmin() {
                   )}
                 </div>
               ) : (
-                <div className="grid md:grid-cols-2 gap-4">
+                <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
                   {filteredSubjects.map((subj) => (
                     <div
                       key={subj.id}
-                      className={`p-5 rounded-2xl border transition-all space-y-3 ${
+                      className={`p-5 rounded-2xl border transition-all flex flex-col justify-between gap-3 ${
                         subj.is_active
                           ? "bg-cream/50 border-navy/10"
                           : "bg-slate-50 border-slate-200 opacity-75"
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-3">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="font-bold text-navy text-base">
+                      <div className="space-y-2">
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <h3 className="font-bold text-navy text-base leading-snug">
                               {subj.name}
                             </h3>
-                            <span
-                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase ${
-                                subj.is_active
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : "bg-slate-200 text-slate-700"
-                              }`}
-                            >
-                              {subj.is_active ? "Active" : "Hidden"}
-                            </span>
+                            <p className="text-xs text-gold font-semibold mt-0.5">
+                              {subj.category || "General"}
+                            </p>
                           </div>
-                          <p className="text-xs text-gold font-semibold mt-0.5">
-                            {subj.category || "General"}
-                          </p>
+                          <span
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${
+                              subj.is_active
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-slate-200 text-slate-700"
+                            }`}
+                          >
+                            {subj.is_active ? "Active" : "Hidden"}
+                          </span>
                         </div>
 
-                        <div className="text-right shrink-0">
-                          <p className="text-lg font-bold text-navy">
-                            {formatNaira(subj.hourly_rate_ngn)}
-                            <span className="text-xs font-normal text-ink/60">
-                              /hr
-                            </span>
+                        {subj.description && (
+                          <p className="text-xs text-ink/75 leading-relaxed">
+                            {subj.description}
                           </p>
-                          <p className="text-[11px] text-ink/65">
-                            Monthly × {subj.weeks_per_month} wks
-                          </p>
-                        </div>
+                        )}
+
+                        {subj.is_one_on_one_enabled && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-navy text-gold text-[10px] font-bold">
+                            1-on-1: {formatNaira(subj.hourly_rate_ngn)}/hr
+                          </span>
+                        )}
                       </div>
 
-                      {subj.description && (
-                        <p className="text-xs text-ink/75 leading-relaxed">
-                          {subj.description}
-                        </p>
-                      )}
-
-                      <div className="flex items-center justify-end gap-2 pt-2 border-t border-navy/10">
+                      <div className="flex items-center justify-end gap-1.5 pt-2 border-t border-navy/10">
                         <button
                           type="button"
                           onClick={() =>
@@ -1748,12 +1937,10 @@ export default function SuperAdmin() {
                               name: subj.name,
                               category: subj.category || "General",
                               description: subj.description || "",
-                              hourly_rate_ngn: subj.hourly_rate_ngn,
-                              weeks_per_month: subj.weeks_per_month,
                               is_active: subj.is_active,
                             })
                           }
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-navy/15 text-navy text-xs font-bold hover:border-gold"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-navy/15 text-navy text-xs font-bold hover:border-gold"
                         >
                           <Pencil className="w-3.5 h-3.5" /> Edit
                         </button>
@@ -1761,7 +1948,7 @@ export default function SuperAdmin() {
                           type="button"
                           disabled={togglingSubjectId === subj.id}
                           onClick={() => handleToggleSubjectActive(subj)}
-                          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-navy/15 text-navy text-xs font-bold hover:border-gold disabled:opacity-50"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white border border-navy/15 text-navy text-xs font-bold hover:border-gold disabled:opacity-50"
                         >
                           {subj.is_active ? (
                             <>
@@ -1770,7 +1957,7 @@ export default function SuperAdmin() {
                           ) : (
                             <>
                               <Eye className="w-3.5 h-3.5 text-emerald-700" />{" "}
-                              Activate
+                              Show
                             </>
                           )}
                         </button>
@@ -1806,278 +1993,435 @@ export default function SuperAdmin() {
             />
           )}
 
-          {/* ================= 4. 1-ON-1 STUDENT SCHEDULES SECTION ================= */}
+          {/* ================= 4. 1-ON-1 LEARNING SECTION (SCHEDULES + PRICING) ================= */}
           {activeSection === "schedules" && (
             <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              {/* Sub-tab Switcher */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-navy/10">
                 <div>
                   <span className="text-xs uppercase tracking-widest text-gold font-bold">
                     1-on-1 Private Tutoring
                   </span>
                   <h2 className="text-2xl font-bold text-navy mt-0.5">
-                    1-on-1 Schedules &amp; Tutor Assignments
+                    {oneOnOneSubTab === "schedules"
+                      ? "1-on-1 Schedules & Tutor Assignments"
+                      : "1-on-1 Subjects & Hourly Pricing"}
                   </h2>
-                  <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
-                    Assign tutors to each student&apos;s subjects (tutors only
-                    see students assigned to them) and click{" "}
-                    <strong>Approve &amp; Send Invoice</strong>.
-                  </p>
                 </div>
 
-                <div className="flex flex-col sm:flex-row gap-3">
-                  <div className="relative">
-                    <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={planSearch}
-                      onChange={(e) => setPlanSearch(e.target.value)}
-                      placeholder="Search student, class, subject..."
-                      className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full sm:w-64"
-                    />
-                  </div>
-
-                  <select
-                    value={planStatusFilter}
-                    onChange={(e) => setPlanStatusFilter(e.target.value)}
-                    className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                <div className="inline-flex p-1 rounded-2xl bg-cream border border-navy/10 self-start sm:self-auto">
+                  <button
+                    type="button"
+                    onClick={() => setOneOnOneSubTab("schedules")}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors ${
+                      oneOnOneSubTab === "schedules"
+                        ? "bg-navy text-cream shadow-sm"
+                        : "text-navy/75 hover:text-navy"
+                    }`}
                   >
-                    <option value="all">All Statuses</option>
-                    <option value="pending">Pending Review</option>
-                    <option value="invoiced">Invoiced</option>
-                    <option value="active">Active (Paid)</option>
-                    <option value="paused">Paused</option>
-                  </select>
+                    <Calendar className="w-3.5 h-3.5 text-gold" />
+                    Student Schedules ({groupedStudentPlans.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOneOnOneSubTab("pricing")}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors ${
+                      oneOnOneSubTab === "pricing"
+                        ? "bg-navy text-cream shadow-sm"
+                        : "text-navy/75 hover:text-navy"
+                    }`}
+                  >
+                    <Sliders className="w-3.5 h-3.5 text-gold" />
+                    1-on-1 Pricing ({oneOnOneSubjects.length})
+                  </button>
                 </div>
               </div>
 
-              {plansError ? (
-                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start gap-2.5">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{plansError}</span>
-                </div>
-              ) : loading ? (
-                <div className="py-10 text-center text-sm text-navy/60">
-                  Loading student schedules...
-                </div>
-              ) : filteredStudentGroups.length === 0 ? (
-                <div className="py-10 text-center text-sm text-ink/70 bg-cream/50 rounded-2xl border border-navy/10">
-                  {studyPlans.length === 0
-                    ? "No students have submitted a 1-on-1 schedule yet."
-                    : "No schedules match your current filter."}
-                </div>
-              ) : (
+              {/* ---------- SUB-TAB A: 1-ON-1 SUBJECTS & PRICING (DROPDOWN PICKER) ---------- */}
+              {oneOnOneSubTab === "pricing" && (
                 <div className="space-y-5">
-                  {filteredStudentGroups.map((group) => (
-                    <div
-                      key={group.student_id}
-                      className="p-5 sm:p-6 rounded-2xl bg-cream/60 border border-navy/10 space-y-4"
-                    >
-                      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-navy/10">
-                        <div>
-                          <div className="flex flex-wrap items-center gap-2">
-                            <h3 className="text-lg font-bold text-navy">
-                              {group.studentName}
-                            </h3>
-                            {group.levelBadge && (
-                              <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-gold/20 text-navy text-xs font-bold">
-                                <GraduationCap className="w-3.5 h-3.5 text-gold" />
-                                {group.levelBadge}
-                              </span>
-                            )}
-                            <span className="px-2.5 py-0.5 rounded-full bg-navy text-gold text-xs font-bold">
-                              {group.estMonthlyHours} hrs/mo •{" "}
-                              {formatNaira(group.estAmountNgn)}
-                            </span>
-                            {group.latestInvoice && (
-                              <span
-                                className={`px-2.5 py-0.5 rounded-full text-xs font-bold border capitalize ${
-                                  INVOICE_STATUS_BADGES[
-                                    group.latestInvoice.status
-                                  ] || INVOICE_STATUS_BADGES.unpaid
-                                }`}
-                              >
-                                Invoice: {group.latestInvoice.status}
-                              </span>
-                            )}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-cream/70 border border-navy/10">
+                    <p className="text-xs sm:text-sm text-ink/75">
+                      Pick subjects from your{" "}
+                      <strong>System Subject Bank</strong> and assign their
+                      hourly 1-on-1 rate (₦). Only enabled subjects appear on
+                      the student 1-on-1 setup wizard.
+                    </p>
+
+                    {subjects.length === 0 ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSection("subjects");
+                          setSubjectModal({ ...EMPTY_SUBJECT_FORM });
+                        }}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-navy text-cream text-xs font-bold shrink-0"
+                      >
+                        <Plus className="w-4 h-4 text-gold" /> Add to Subject
+                        Bank First
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={availableForOneOnOneDropdown.length === 0}
+                        onClick={openAssignOneOnOneModal}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light disabled:opacity-45 shrink-0"
+                      >
+                        <Plus className="w-4 h-4 text-gold" />
+                        {availableForOneOnOneDropdown.length === 0
+                          ? "All Active Subjects Enabled"
+                          : "Add Subject to 1-on-1"}
+                      </button>
+                    )}
+                  </div>
+
+                  {oneOnOneSubjects.length === 0 ? (
+                    <div className="py-12 text-center bg-cream/40 rounded-2xl border border-navy/10 space-y-3">
+                      <Sliders className="w-9 h-9 text-gold mx-auto" />
+                      <p className="text-sm font-bold text-navy">
+                        No subjects enabled for 1-on-1 Learning yet
+                      </p>
+                      <p className="text-xs text-ink/70 max-w-md mx-auto">
+                        {subjects.length === 0
+                          ? "First add your LMS subjects in the Subject Bank, then pick them here to set 1-on-1 hourly prices."
+                          : "Click 'Add Subject to 1-on-1' above to pick a subject from your Subject Bank dropdown and set its hourly rate."}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid md:grid-cols-2 gap-4">
+                      {oneOnOneSubjects.map((subj) => (
+                        <div
+                          key={subj.id}
+                          className={`p-5 rounded-2xl border space-y-3 ${
+                            subj.is_active
+                              ? "bg-cream/50 border-navy/10"
+                              : "bg-slate-50 border-slate-200 opacity-75"
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="font-bold text-navy text-base">
+                                  {subj.name}
+                                </h3>
+                                {!subj.is_active && (
+                                  <span className="px-2 py-0.5 rounded-full bg-slate-200 text-slate-700 text-[10px] font-bold uppercase">
+                                    Hidden in Bank
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-gold font-semibold mt-0.5">
+                                {subj.category || "General"}
+                              </p>
+                            </div>
+
+                            <div className="text-right shrink-0">
+                              <p className="text-lg font-bold text-navy">
+                                {formatNaira(subj.hourly_rate_ngn)}
+                                <span className="text-xs font-normal text-ink/60">
+                                  /hr
+                                </span>
+                              </p>
+                              <p className="text-[11px] text-ink/65">
+                                Monthly × {subj.weeks_per_month} wks
+                              </p>
+                            </div>
                           </div>
-                          <p className="text-xs text-ink/70 mt-0.5">
-                            {group.studentEmail}
-                          </p>
-                          {group.notes && (
-                            <p className="text-xs text-navy/80 mt-2 bg-white px-3 py-1.5 rounded-lg border border-navy/10 inline-block">
-                              <strong>Goal / Notes:</strong> {group.notes}
-                            </p>
-                          )}
-                        </div>
 
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          {group.plans.length > 1 &&
-                            assignableTutors.length > 0 && (
-                              <select
-                                disabled={
-                                  updatingPlanKey ===
-                                  `groupTutor:${group.student_id}`
-                                }
-                                defaultValue=""
-                                onChange={(e) => {
-                                  if (e.target.value) {
-                                    handleAssignAllSubjectsToTutor(
-                                      group,
-                                      e.target.value
-                                    );
-                                    e.target.value = "";
-                                  }
-                                }}
-                                className="px-3 py-2 rounded-xl border border-navy/15 bg-white text-xs font-bold text-navy focus:outline-none focus:border-gold"
-                              >
-                                <option value="">Assign all to tutor...</option>
-                                {assignableTutors.map((t) => (
-                                  <option key={t.id} value={t.id}>
-                                    {t.full_name || t.email}
-                                  </option>
-                                ))}
-                              </select>
-                            )}
-
-                          {group.latestInvoice?.status === "paid" && (
+                          <div className="flex items-center justify-end gap-2 pt-2 border-t border-navy/10">
                             <button
                               type="button"
-                              onClick={() =>
-                                setActiveReceipt(group.latestInvoice)
-                              }
-                              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100"
+                              onClick={() => openEditOneOnOneModal(subj)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-navy/15 text-navy text-xs font-bold hover:border-gold"
                             >
-                              <Receipt className="w-4 h-4" /> Receipt
+                              <Pencil className="w-3.5 h-3.5" /> Edit Rate
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => openInvoiceModal(group)}
-                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light transition-colors"
-                          >
-                            <Send className="w-4 h-4 text-gold" />
-                            {group.latestInvoice?.status === "unpaid"
-                              ? "Update & Resend Invoice"
-                              : "Approve & Send Invoice"}
-                          </button>
+                            <button
+                              type="button"
+                              disabled={
+                                togglingSubjectId === `1on1:${subj.id}`
+                              }
+                              onClick={() => handleRemoveFromOneOnOne(subj)}
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-rose-200 text-rose-700 text-xs font-bold hover:bg-rose-50 disabled:opacity-50"
+                            >
+                              <X className="w-3.5 h-3.5" /> Remove from 1-on-1
+                            </button>
+                          </div>
                         </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* ---------- SUB-TAB B: 1-ON-1 STUDENT SCHEDULES ---------- */}
+              {oneOnOneSubTab === "schedules" && (
+                <div className="space-y-6">
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <p className="text-xs sm:text-sm text-ink/70">
+                      Assign tutors to each student&apos;s subjects (tutors only
+                      see students assigned to them) and click{" "}
+                      <strong>Approve &amp; Send Invoice</strong>.
+                    </p>
+
+                    <div className="flex flex-col sm:flex-row gap-3 shrink-0">
+                      <div className="relative">
+                        <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={planSearch}
+                          onChange={(e) => setPlanSearch(e.target.value)}
+                          placeholder="Search student, class, subject..."
+                          className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full sm:w-64"
+                        />
                       </div>
 
-                      <div className="grid md:grid-cols-2 gap-4">
-                        {group.plans.map((plan) => (
-                          <div
-                            key={plan.id}
-                            className="p-4 rounded-2xl bg-white border border-navy/10 space-y-3"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div>
-                                <p className="font-bold text-navy">
-                                  {plan.subject_name}
-                                </p>
-                                <p className="text-xs text-ink/70">
-                                  {plan.contacts_count}{" "}
-                                  {plan.contacts_count === 1
-                                    ? "session"
-                                    : "sessions"}{" "}
-                                  /{" "}
-                                  {plan.frequency_type === "weekly"
-                                    ? "week"
-                                    : "month"}{" "}
-                                  •{" "}
-                                  {formatDurationLabel(
-                                    plan._pricing.durationMins
-                                  )}{" "}
-                                  •{" "}
-                                  <strong className="text-navy">
-                                    {formatNaira(plan._pricing.subtotal)}/mo
-                                  </strong>
-                                </p>
-                              </div>
+                      <select
+                        value={planStatusFilter}
+                        onChange={(e) => setPlanStatusFilter(e.target.value)}
+                        className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                      >
+                        <option value="all">All Statuses</option>
+                        <option value="pending">Pending Review</option>
+                        <option value="invoiced">Invoiced</option>
+                        <option value="active">Active (Paid)</option>
+                        <option value="paused">Paused</option>
+                      </select>
+                    </div>
+                  </div>
 
-                              <div className="flex items-center gap-1.5">
-                                <span
-                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border capitalize ${
-                                    PLAN_STATUS_BADGES[plan.status] ||
-                                    PLAN_STATUS_BADGES.pending
-                                  }`}
-                                >
-                                  {plan.status}
+                  {plansError ? (
+                    <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start gap-2.5">
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{plansError}</span>
+                    </div>
+                  ) : loading ? (
+                    <div className="py-10 text-center text-sm text-navy/60">
+                      Loading student schedules...
+                    </div>
+                  ) : filteredStudentGroups.length === 0 ? (
+                    <div className="py-10 text-center text-sm text-ink/70 bg-cream/50 rounded-2xl border border-navy/10">
+                      {studyPlans.length === 0
+                        ? "No students have submitted a 1-on-1 schedule yet."
+                        : "No schedules match your current filter."}
+                    </div>
+                  ) : (
+                    <div className="space-y-5">
+                      {filteredStudentGroups.map((group) => (
+                        <div
+                          key={group.student_id}
+                          className="p-5 sm:p-6 rounded-2xl bg-cream/60 border border-navy/10 space-y-4"
+                        >
+                          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-navy/10">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="text-lg font-bold text-navy">
+                                  {group.studentName}
+                                </h3>
+                                {group.levelBadge && (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-gold/20 text-navy text-xs font-bold">
+                                    <GraduationCap className="w-3.5 h-3.5 text-gold" />
+                                    {group.levelBadge}
+                                  </span>
+                                )}
+                                <span className="px-2.5 py-0.5 rounded-full bg-navy text-gold text-xs font-bold">
+                                  {group.estMonthlyHours} hrs/mo •{" "}
+                                  {formatNaira(group.estAmountNgn)}
                                 </span>
-                                <select
-                                  disabled={updatingPlanKey === plan.id}
-                                  value={plan.status}
-                                  onChange={(e) =>
-                                    handlePlanStatusChange(
-                                      plan,
-                                      e.target.value,
-                                      group.studentName
-                                    )
-                                  }
-                                  className="px-2 py-1 rounded-lg border border-navy/15 bg-white text-[11px] font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-50"
-                                >
-                                  <option value="pending">Pending</option>
-                                  <option value="invoiced">Invoiced</option>
-                                  <option value="active">Active</option>
-                                  <option value="paused">Pause</option>
-                                </select>
-                              </div>
-                            </div>
-
-                            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-cream/60 border border-navy/10">
-                              <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-navy/75">
-                                <UserCheck className="w-3.5 h-3.5 text-gold" />
-                                Tutor:
-                              </span>
-                              <select
-                                disabled={
-                                  updatingPlanKey === `tutor:${plan.id}`
-                                }
-                                value={plan.assigned_tutor_id || ""}
-                                onChange={(e) =>
-                                  handleAssignTutor(
-                                    plan,
-                                    e.target.value,
-                                    group.studentName
-                                  )
-                                }
-                                className="px-2.5 py-1 rounded-lg border border-navy/15 bg-white text-xs font-semibold text-navy focus:outline-none focus:border-gold disabled:opacity-50 max-w-[190px]"
-                              >
-                                <option value="">Unassigned</option>
-                                {assignableTutors.map((t) => (
-                                  <option key={t.id} value={t.id}>
-                                    {t.full_name || t.email}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-
-                            <div className="space-y-1.5">
-                              {(plan.course_appointments || []).map(
-                                (appt, idx) => (
-                                  <div
-                                    key={appt.id}
-                                    className="flex items-center justify-between text-xs px-3 py-1.5 rounded-lg bg-cream/70 border border-navy/10"
+                                {group.latestInvoice && (
+                                  <span
+                                    className={`px-2.5 py-0.5 rounded-full text-xs font-bold border capitalize ${
+                                      INVOICE_STATUS_BADGES[
+                                        group.latestInvoice.status
+                                      ] || INVOICE_STATUS_BADGES.unpaid
+                                    }`}
                                   >
-                                    <span className="font-semibold text-navy">
-                                      Slot {idx + 1}:{" "}
-                                      {appt.frequency_type === "weekly"
-                                        ? `Every ${appt.day_of_week}`
-                                        : appt.appointment_date}
-                                    </span>
-                                    <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-gold">
-                                      <Clock className="w-3 h-3" />
-                                      {format12Hour(appt.start_time)} –{" "}
-                                      {format12Hour(appt.end_time)}
-                                    </span>
-                                  </div>
-                                )
+                                    Invoice: {group.latestInvoice.status}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-ink/70 mt-0.5">
+                                {group.studentEmail}
+                              </p>
+                              {group.notes && (
+                                <p className="text-xs text-navy/80 mt-2 bg-white px-3 py-1.5 rounded-lg border border-navy/10 inline-block">
+                                  <strong>Goal / Notes:</strong> {group.notes}
+                                </p>
                               )}
                             </div>
+
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {group.plans.length > 1 &&
+                                assignableTutors.length > 0 && (
+                                  <select
+                                    disabled={
+                                      updatingPlanKey ===
+                                      `groupTutor:${group.student_id}`
+                                    }
+                                    defaultValue=""
+                                    onChange={(e) => {
+                                      if (e.target.value) {
+                                        handleAssignAllSubjectsToTutor(
+                                          group,
+                                          e.target.value
+                                        );
+                                        e.target.value = "";
+                                      }
+                                    }}
+                                    className="px-3 py-2 rounded-xl border border-navy/15 bg-white text-xs font-bold text-navy focus:outline-none focus:border-gold"
+                                  >
+                                    <option value="">
+                                      Assign all to tutor...
+                                    </option>
+                                    {assignableTutors.map((t) => (
+                                      <option key={t.id} value={t.id}>
+                                        {t.full_name || t.email}
+                                      </option>
+                                    ))}
+                                  </select>
+                                )}
+
+                              {group.latestInvoice?.status === "paid" && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setActiveReceipt(group.latestInvoice)
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-800 text-xs font-bold hover:bg-emerald-100"
+                                >
+                                  <Receipt className="w-4 h-4" /> Receipt
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openInvoiceModal(group)}
+                                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light transition-colors"
+                              >
+                                <Send className="w-4 h-4 text-gold" />
+                                {group.latestInvoice?.status === "unpaid"
+                                  ? "Update & Resend Invoice"
+                                  : "Approve & Send Invoice"}
+                              </button>
+                            </div>
                           </div>
-                        ))}
-                      </div>
+
+                          <div className="grid md:grid-cols-2 gap-4">
+                            {group.plans.map((plan) => (
+                              <div
+                                key={plan.id}
+                                className="p-4 rounded-2xl bg-white border border-navy/10 space-y-3"
+                              >
+                                <div className="flex items-start justify-between gap-2">
+                                  <div>
+                                    <p className="font-bold text-navy">
+                                      {plan.subject_name}
+                                    </p>
+                                    <p className="text-xs text-ink/70">
+                                      {plan.contacts_count}{" "}
+                                      {plan.contacts_count === 1
+                                        ? "session"
+                                        : "sessions"}{" "}
+                                      /{" "}
+                                      {plan.frequency_type === "weekly"
+                                        ? "week"
+                                        : "month"}{" "}
+                                      •{" "}
+                                      {formatDurationLabel(
+                                        plan._pricing.durationMins
+                                      )}{" "}
+                                      •{" "}
+                                      <strong className="text-navy">
+                                        {formatNaira(plan._pricing.subtotal)}/mo
+                                      </strong>
+                                    </p>
+                                  </div>
+
+                                  <div className="flex items-center gap-1.5">
+                                    <span
+                                      className={`px-2 py-0.5 rounded-full text-[10px] font-bold border capitalize ${
+                                        PLAN_STATUS_BADGES[plan.status] ||
+                                        PLAN_STATUS_BADGES.pending
+                                      }`}
+                                    >
+                                      {plan.status}
+                                    </span>
+                                    <select
+                                      disabled={updatingPlanKey === plan.id}
+                                      value={plan.status}
+                                      onChange={(e) =>
+                                        handlePlanStatusChange(
+                                          plan,
+                                          e.target.value,
+                                          group.studentName
+                                        )
+                                      }
+                                      className="px-2 py-1 rounded-lg border border-navy/15 bg-white text-[11px] font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-50"
+                                    >
+                                      <option value="pending">Pending</option>
+                                      <option value="invoiced">Invoiced</option>
+                                      <option value="active">Active</option>
+                                      <option value="paused">Pause</option>
+                                    </select>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-cream/60 border border-navy/10">
+                                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-navy/75">
+                                    <UserCheck className="w-3.5 h-3.5 text-gold" />
+                                    Tutor:
+                                  </span>
+                                  <select
+                                    disabled={
+                                      updatingPlanKey === `tutor:${plan.id}`
+                                    }
+                                    value={plan.assigned_tutor_id || ""}
+                                    onChange={(e) =>
+                                      handleAssignTutor(
+                                        plan,
+                                        e.target.value,
+                                        group.studentName
+                                      )
+                                    }
+                                    className="px-2.5 py-1 rounded-lg border border-navy/15 bg-white text-xs font-semibold text-navy focus:outline-none focus:border-gold disabled:opacity-50 max-w-[190px]"
+                                  >
+                                    <option value="">Unassigned</option>
+                                    {assignableTutors.map((t) => (
+                                      <option key={t.id} value={t.id}>
+                                        {t.full_name || t.email}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  {(plan.course_appointments || []).map(
+                                    (appt, idx) => (
+                                      <div
+                                        key={appt.id}
+                                        className="flex items-center justify-between text-xs px-3 py-1.5 rounded-lg bg-cream/70 border border-navy/10"
+                                      >
+                                        <span className="font-semibold text-navy">
+                                          Slot {idx + 1}:{" "}
+                                          {appt.frequency_type === "weekly"
+                                            ? `Every ${appt.day_of_week}`
+                                            : appt.appointment_date}
+                                        </span>
+                                        <span className="inline-flex items-center gap-1 font-mono text-[11px] font-bold text-gold">
+                                          <Clock className="w-3 h-3" />
+                                          {format12Hour(appt.start_time)} –{" "}
+                                          {format12Hour(appt.end_time)}
+                                        </span>
+                                      </div>
+                                    )
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
                     </div>
-                  ))}
+                  )}
                 </div>
               )}
             </section>
@@ -2457,7 +2801,7 @@ export default function SuperAdmin() {
 
       {/* ================= MODALS ================= */}
 
-      {/* Create / Edit Subject Modal */}
+      {/* Create / Edit General Subject Bank Modal (No Pricing Clutter) */}
       {subjectModal && (
         <div
           className="fixed inset-0 z-50 bg-navy/60 backdrop-blur-sm flex items-center justify-center p-4"
@@ -2471,10 +2815,10 @@ export default function SuperAdmin() {
             <div className="flex items-start justify-between gap-3">
               <div>
                 <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                  Subject &amp; Pricing Metric
+                  System Subject Bank
                 </span>
                 <h3 className="text-xl font-bold text-navy mt-1">
-                  {subjectModal.id ? "Edit Subject" : "Create New Subject"}
+                  {subjectModal.id ? "Edit Subject" : "Add Subject to LMS"}
                 </h3>
               </div>
               <button
@@ -2489,12 +2833,12 @@ export default function SuperAdmin() {
             <div className="space-y-4">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
-                  Subject Name
+                  Subject Name *
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. Mathematics, IGCSE Physics, SAT Math"
+                  placeholder="e.g. Mathematics, English Language, Physics, SAT Math"
                   value={subjectModal.name}
                   onChange={(e) =>
                     setSubjectModal((prev) => ({
@@ -2506,85 +2850,26 @@ export default function SuperAdmin() {
                 />
               </div>
 
-              <div className="grid sm:grid-cols-2 gap-4">
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
-                    Category
-                  </label>
-                  <select
-                    value={subjectModal.category}
-                    onChange={(e) =>
-                      setSubjectModal((prev) => ({
-                        ...prev,
-                        category: e.target.value,
-                      }))
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm text-navy focus:outline-none focus:border-gold"
-                  >
-                    {SUBJECT_CATEGORIES.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
-                    Monthly Billing Cycle
-                  </label>
-                  <select
-                    value={subjectModal.weeks_per_month}
-                    onChange={(e) =>
-                      setSubjectModal((prev) => ({
-                        ...prev,
-                        weeks_per_month: Number(e.target.value),
-                      }))
-                    }
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-bold text-navy focus:outline-none focus:border-gold"
-                  >
-                    {[1, 2, 3, 4, 5].map((w) => (
-                      <option key={w} value={w}>
-                        × {w} {w === 1 ? "week" : "weeks"} / month
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
-                  Hourly Rate (₦ NGN / Hour)
+                  Category
                 </label>
-                <input
-                  type="number"
-                  min={0}
-                  step={100}
-                  required
-                  value={subjectModal.hourly_rate_ngn}
+                <select
+                  value={subjectModal.category}
                   onChange={(e) =>
                     setSubjectModal((prev) => ({
                       ...prev,
-                      hourly_rate_ngn: e.target.value,
+                      category: e.target.value,
                     }))
                   }
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-base font-bold text-navy focus:outline-none focus:border-gold"
-                />
-                <p className="text-[11px] text-ink/60 mt-1">
-                  Example: 2 sessions/week (1 hr each) ={" "}
-                  <strong>
-                    {2 * (Number(subjectModal.weeks_per_month) || 4)} hrs/month
-                  </strong>{" "}
-                  ={" "}
-                  <strong className="text-navy">
-                    {formatNaira(
-                      2 *
-                        (Number(subjectModal.weeks_per_month) || 4) *
-                        (Number(subjectModal.hourly_rate_ngn) || 0)
-                    )}
-                    /month
-                  </strong>
-                </p>
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm text-navy focus:outline-none focus:border-gold"
+                >
+                  {SUBJECT_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <div>
@@ -2617,7 +2902,7 @@ export default function SuperAdmin() {
                   }
                   className="w-4 h-4 accent-navy rounded"
                 />
-                Visible for students to register immediately
+                Active in LMS dropdowns
               </label>
             </div>
 
@@ -2639,7 +2924,153 @@ export default function SuperAdmin() {
                   ? "Saving..."
                   : subjectModal.id
                   ? "Save Changes"
-                  : "Create Subject"}
+                  : "Add Subject"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Assign / Edit 1-on-1 Subject Pricing Modal (Picks from Subject Bank Dropdown) */}
+      {oneOnOneModal && (
+        <div
+          className="fixed inset-0 z-50 bg-navy/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !savingOneOnOne && setOneOnOneModal(null)}
+        >
+          <form
+            onSubmit={handleSaveOneOnOneSubject}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl border border-navy/10 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                  1-on-1 Tutoring Rate
+                </span>
+                <h3 className="text-xl font-bold text-navy mt-1">
+                  {oneOnOneModal.isEdit
+                    ? `Edit Rate: ${oneOnOneModal.subjectName}`
+                    : "Pick Subject for 1-on-1 Learning"}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOneOnOneModal(null)}
+                className="text-navy/50 hover:text-navy"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-4">
+              {!oneOnOneModal.isEdit && (
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                    Select Subject from Subject Bank *
+                  </label>
+                  <select
+                    required
+                    value={oneOnOneModal.subjectId}
+                    onChange={(e) => {
+                      const chosen = subjectsById[e.target.value];
+                      setOneOnOneModal((prev) => ({
+                        ...prev,
+                        subjectId: e.target.value,
+                        subjectName: chosen?.name || "",
+                      }));
+                    }}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                  >
+                    <option value="">Choose a subject...</option>
+                    {availableForOneOnOneDropdown.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.category || "General"})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                    Hourly Rate (₦ NGN / Hr) *
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    step={100}
+                    required
+                    value={oneOnOneModal.hourly_rate_ngn}
+                    onChange={(e) =>
+                      setOneOnOneModal((prev) => ({
+                        ...prev,
+                        hourly_rate_ngn: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-base font-bold text-navy focus:outline-none focus:border-gold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                    Monthly Billing Cycle
+                  </label>
+                  <select
+                    value={oneOnOneModal.weeks_per_month}
+                    onChange={(e) =>
+                      setOneOnOneModal((prev) => ({
+                        ...prev,
+                        weeks_per_month: Number(e.target.value),
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-bold text-navy focus:outline-none focus:border-gold"
+                  >
+                    {[1, 2, 3, 4, 5].map((w) => (
+                      <option key={w} value={w}>
+                        × {w} {w === 1 ? "week" : "weeks"} / month
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-2xl bg-cream border border-navy/10 text-xs text-ink/75">
+                Preview: <strong>2 sessions/week (1 hr each)</strong> ={" "}
+                <strong>
+                  {2 * (Number(oneOnOneModal.weeks_per_month) || 4)} hrs/month
+                </strong>{" "}
+                ={" "}
+                <strong className="text-navy">
+                  {formatNaira(
+                    2 *
+                      (Number(oneOnOneModal.weeks_per_month) || 4) *
+                      (Number(oneOnOneModal.hourly_rate_ngn) || 0)
+                  )}
+                  /month
+                </strong>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <button
+                type="button"
+                disabled={savingOneOnOne}
+                onClick={() => setOneOnOneModal(null)}
+                className="px-4 py-2.5 rounded-xl border border-navy/15 text-navy text-xs font-bold hover:border-gold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingOneOnOne || !oneOnOneModal.subjectId}
+                className="px-5 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light disabled:opacity-50"
+              >
+                {savingOneOnOne
+                  ? "Saving..."
+                  : oneOnOneModal.isEdit
+                  ? "Save Rate"
+                  : "Enable for 1-on-1"}
               </button>
             </div>
           </form>

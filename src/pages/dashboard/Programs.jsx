@@ -161,6 +161,12 @@ export default function Programs() {
         ) ||
         (cls.fixed_subjects || []).some((s) =>
           String(s).toLowerCase().includes(term)
+        ) ||
+        (cls.required_subjects || []).some((s) =>
+          String(s).toLowerCase().includes(term)
+        ) ||
+        (cls.allowed_subjects || []).some((s) =>
+          String(s).toLowerCase().includes(term)
         );
       return matchesType && matchesTerm;
     });
@@ -172,12 +178,24 @@ export default function Programs() {
     const required = Array.isArray(cls.required_subjects)
       ? cls.required_subjects.filter(Boolean)
       : [];
+    const allowed = Array.isArray(cls.allowed_subjects)
+      ? cls.allowed_subjects.filter(Boolean)
+      : [];
 
     if (cls.subject_mode === "student_choice") {
+      const validPool = new Set(
+        allowed.length > 0
+          ? [...required, ...allowed]
+          : [...required, ...subjects.map((s) => s.name)]
+      );
       const prevPicked = Array.isArray(existing?.selected_subjects)
-        ? existing.selected_subjects
+        ? existing.selected_subjects.filter((s) => validPool.has(s))
         : [];
-      const merged = Array.from(new Set([...required, ...prevPicked]));
+      const maxAllowed = Number(cls.max_subjects) || 4;
+      const merged = Array.from(new Set([...required, ...prevPicked])).slice(
+        0,
+        Math.max(maxAllowed, required.length)
+      );
       setPickedSubjects(merged);
     } else {
       setPickedSubjects(
@@ -376,17 +394,20 @@ export default function Programs() {
     }
   }
 
-  // Merge active subjects + any required subjects defined on the target class
+  // Strictly enforce allowed_subjects when configured; otherwise use active Subject Bank
   const selectableSubjectPool = useMemo(() => {
     if (!enrollTarget) return [];
     const required = Array.isArray(enrollTarget.required_subjects)
-      ? enrollTarget.required_subjects
+      ? enrollTarget.required_subjects.filter(Boolean)
       : [];
-    const names = new Set([
-      ...required,
-      ...subjects.map((s) => s.name),
-    ]);
-    return Array.from(names);
+    const allowed = Array.isArray(enrollTarget.allowed_subjects)
+      ? enrollTarget.allowed_subjects.filter(Boolean)
+      : [];
+
+    if (allowed.length > 0) {
+      return Array.from(new Set([...required, ...allowed]));
+    }
+    return Array.from(new Set([...required, ...subjects.map((s) => s.name)]));
   }, [enrollTarget, subjects]);
 
   const activeEnrollmentCount = enrollments.filter(
@@ -626,11 +647,24 @@ export default function Programs() {
                         Your subjects: {existing.selected_subjects.join(", ")}
                       </p>
                     ) : cls.subject_mode === "student_choice" ? (
-                      <p className="text-ink/70">
-                        {(cls.required_subjects || []).length > 0
-                          ? `Includes compulsory: ${cls.required_subjects.join(", ")} + your electives.`
-                          : "Pick your preferred subjects during checkout."}
-                      </p>
+                      <div className="text-ink/70 space-y-0.5">
+                        {(cls.required_subjects || []).length > 0 && (
+                          <p>
+                            <strong>Compulsory:</strong>{" "}
+                            {cls.required_subjects.join(", ")}
+                          </p>
+                        )}
+                        <p>
+                          {(cls.allowed_subjects || []).length > 0 ? (
+                            <>
+                              <strong>Available Electives:</strong>{" "}
+                              {cls.allowed_subjects.join(", ")}
+                            </>
+                          ) : (
+                            "Pick your preferred electives from the Subject Bank during checkout."
+                          )}
+                        </p>
+                      </div>
                     ) : (cls.fixed_subjects || []).length > 0 ? (
                       <p className="text-ink/70">
                         {cls.fixed_subjects.join(", ")}
@@ -824,10 +858,17 @@ export default function Programs() {
             {enrollTarget.subject_mode === "student_choice" ? (
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <p className="text-xs font-bold uppercase tracking-wider text-navy/75">
-                    Select Your Subjects
-                  </p>
-                  <span className="px-2.5 py-0.5 rounded-full bg-navy text-gold text-xs font-bold">
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-navy/75">
+                      Select Your Subjects
+                    </p>
+                    <p className="text-[11px] text-ink/60 mt-0.5">
+                      {(enrollTarget.allowed_subjects || []).length > 0
+                        ? "Choose from this program's approved electives."
+                        : "Choose from all active subjects in our Subject Bank."}
+                    </p>
+                  </div>
+                  <span className="px-2.5 py-0.5 rounded-full bg-navy text-gold text-xs font-bold shrink-0">
                     {pickedSubjects.length} / {enrollTarget.max_subjects || 4}
                   </span>
                 </div>

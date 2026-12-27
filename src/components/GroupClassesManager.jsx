@@ -119,6 +119,7 @@ function createEmptyClassForm(classType = "program") {
     subject_mode: classType === "program" ? "student_choice" : "fixed",
     fixed_subjects: [],
     required_subjects: [],
+    allowed_subjects: [],
     max_subjects: 4,
     schedule_slots: [createEmptySlot()],
     start_date: "",
@@ -143,11 +144,14 @@ export default function GroupClassesManager({
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [modal, setModal] = useState(null);
-  const [customSubjectInput, setCustomSubjectInput] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState(null);
   const [rosterClass, setRosterClass] = useState(null);
   const [updatingEnrollmentId, setUpdatingEnrollmentId] = useState(null);
+
+  const activeSubjects = useMemo(() => {
+    return subjects.filter((s) => s.is_active);
+  }, [subjects]);
 
   const tutorsById = useMemo(() => {
     const map = {};
@@ -189,18 +193,22 @@ export default function GroupClassesManager({
         ) ||
         (cls.fixed_subjects || []).some((s) =>
           String(s).toLowerCase().includes(term)
+        ) ||
+        (cls.required_subjects || []).some((s) =>
+          String(s).toLowerCase().includes(term)
+        ) ||
+        (cls.allowed_subjects || []).some((s) =>
+          String(s).toLowerCase().includes(term)
         );
       return matchesType && matchesTerm;
     });
   }, [classes, search, typeFilter]);
 
   function openCreate(classType = "program") {
-    setCustomSubjectInput("");
     setModal(createEmptyClassForm(classType));
   }
 
   function openEdit(cls) {
-    setCustomSubjectInput("");
     const existingSlots =
       Array.isArray(cls.schedule_slots) && cls.schedule_slots.length > 0
         ? cls.schedule_slots.map((s) => ({
@@ -229,6 +237,9 @@ export default function GroupClassesManager({
       required_subjects: Array.isArray(cls.required_subjects)
         ? cls.required_subjects
         : [],
+      allowed_subjects: Array.isArray(cls.allowed_subjects)
+        ? cls.allowed_subjects
+        : [],
       max_subjects: Number(cls.max_subjects || 4),
       schedule_slots: existingSlots,
       start_date: cls.start_date || "",
@@ -252,19 +263,33 @@ export default function GroupClassesManager({
     });
   }
 
-  function handleAddCustomSubjectChip() {
-    const cleaned = customSubjectInput.trim();
-    if (!cleaned || !modal) return;
-    const field =
-      modal.subject_mode === "fixed" ? "fixed_subjects" : "required_subjects";
+  function addSubjectToField(field, subjectName) {
+    if (!subjectName) return;
     setModal((prev) => {
       const current = prev[field] || [];
-      if (current.some((s) => s.toLowerCase() === cleaned.toLowerCase())) {
-        return prev;
+      if (current.includes(subjectName)) return prev;
+
+      const next = {
+        ...prev,
+        [field]: [...current, subjectName],
+      };
+
+      // If marked compulsory, remove it from electives to prevent duplicates
+      if (field === "required_subjects") {
+        next.allowed_subjects = (prev.allowed_subjects || []).filter(
+          (s) => s !== subjectName
+        );
       }
-      return { ...prev, [field]: [...current, cleaned] };
+
+      return next;
     });
-    setCustomSubjectInput("");
+  }
+
+  function removeSubjectFromField(field, subjectName) {
+    setModal((prev) => ({
+      ...prev,
+      [field]: (prev[field] || []).filter((s) => s !== subjectName),
+    }));
   }
 
   function addScheduleSlot() {
@@ -324,6 +349,17 @@ export default function GroupClassesManager({
         ? null
         : Math.max(1, Math.round(Number(modal.max_students)));
 
+    const requiredList =
+      modal.subject_mode === "student_choice"
+        ? modal.required_subjects || []
+        : [];
+    const allowedList =
+      modal.subject_mode === "student_choice"
+        ? (modal.allowed_subjects || []).filter(
+            (s) => !requiredList.includes(s)
+          )
+        : [];
+
     setSaving(true);
     onFeedback({ type: "", text: "" });
 
@@ -341,10 +377,8 @@ export default function GroupClassesManager({
         subject_mode: modal.subject_mode || "fixed",
         fixed_subjects:
           modal.subject_mode === "fixed" ? modal.fixed_subjects || [] : [],
-        required_subjects:
-          modal.subject_mode === "student_choice"
-            ? modal.required_subjects || []
-            : [],
+        required_subjects: requiredList,
+        allowed_subjects: allowedList,
         max_subjects:
           modal.subject_mode === "student_choice"
             ? Math.min(12, Math.max(1, Math.round(Number(modal.max_subjects) || 4)))
@@ -492,6 +526,28 @@ export default function GroupClassesManager({
     ? enrollmentsByClass[rosterClass.id] || []
     : [];
 
+  // Filtered dropdown lists inside the modal
+  const availableFixedOptions = useMemo(() => {
+    if (!modal) return [];
+    const picked = new Set(modal.fixed_subjects || []);
+    return activeSubjects.filter((s) => !picked.has(s.name));
+  }, [activeSubjects, modal]);
+
+  const availableRequiredOptions = useMemo(() => {
+    if (!modal) return [];
+    const picked = new Set(modal.required_subjects || []);
+    return activeSubjects.filter((s) => !picked.has(s.name));
+  }, [activeSubjects, modal]);
+
+  const availableAllowedOptions = useMemo(() => {
+    if (!modal) return [];
+    const excluded = new Set([
+      ...(modal.required_subjects || []),
+      ...(modal.allowed_subjects || []),
+    ]);
+    return activeSubjects.filter((s) => !excluded.has(s.name));
+  }, [activeSubjects, modal]);
+
   return (
     <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
       {/* Header */}
@@ -505,7 +561,8 @@ export default function GroupClassesManager({
           </h2>
           <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
             Create fixed-price Exam Programs (like JAMB 4-subject bundles) or
-            flexible General Classes. Students enroll and pay immediately.
+            flexible General Classes by picking subjects straight from your
+            Subject Bank.
           </p>
         </div>
 
@@ -542,7 +599,7 @@ export default function GroupClassesManager({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search programs, classes, exams..."
+            placeholder="Search programs, classes, subjects..."
             className="pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold w-full"
           />
         </div>
@@ -584,8 +641,7 @@ export default function GroupClassesManager({
           </p>
           <p className="text-xs text-ink/70 max-w-md mx-auto">
             Set up a JAMB 4-Subject Program, a WAEC Revision Cohort, or a
-            Weekend General Class with its own schedule, fee, and assigned
-            tutors.
+            Weekend General Class with subjects picked from your Subject Bank.
           </p>
           {classes.length === 0 && (
             <div className="flex items-center justify-center gap-2 pt-1">
@@ -682,13 +738,22 @@ export default function GroupClassesManager({
                         ? `Student picks up to ${cls.max_subjects} subjects`
                         : "Fixed Subjects"}
                     </p>
-                    {cls.subject_mode === "student_choice" &&
-                      (cls.required_subjects || []).length > 0 && (
+                    {cls.subject_mode === "student_choice" && (
+                      <>
+                        {(cls.required_subjects || []).length > 0 && (
+                          <p className="text-ink/70">
+                            <strong>Compulsory:</strong>{" "}
+                            {cls.required_subjects.join(", ")}
+                          </p>
+                        )}
                         <p className="text-ink/70">
-                          <strong>Compulsory:</strong>{" "}
-                          {cls.required_subjects.join(", ")}
+                          <strong>Elective Pool:</strong>{" "}
+                          {(cls.allowed_subjects || []).length > 0
+                            ? cls.allowed_subjects.join(", ")
+                            : "All active subjects in Subject Bank"}
                         </p>
-                      )}
+                      </>
+                    )}
                     {cls.subject_mode === "fixed" &&
                       (cls.fixed_subjects || []).length > 0 && (
                         <p className="text-ink/70">
@@ -988,11 +1053,11 @@ export default function GroupClassesManager({
               </div>
             </div>
 
-            {/* Subject Rules */}
-            <div className="p-4 rounded-2xl bg-cream/60 border border-navy/10 space-y-3">
+            {/* Subject Rules — Powered Strictly by System Subject Bank Dropdowns */}
+            <div className="p-4 rounded-2xl bg-cream/60 border border-navy/10 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <label className="text-xs font-bold uppercase tracking-wider text-navy">
-                  Subject Selection Rule
+                  Subject Selection (From Subject Bank)
                 </label>
                 <div className="flex gap-2">
                   {[
@@ -1020,109 +1085,202 @@ export default function GroupClassesManager({
                 </div>
               </div>
 
-              {modal.subject_mode === "student_choice" && (
-                <div className="grid sm:grid-cols-2 gap-3 items-center">
+              {activeSubjects.length === 0 ? (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>
+                    No active subjects in your <strong>Subject Bank</strong>{" "}
+                    yet. Add subjects under the Subject Bank tab first so you
+                    can pick them here.
+                  </span>
+                </div>
+              ) : modal.subject_mode === "fixed" ? (
+                <div className="space-y-2.5">
                   <div>
                     <label className="block text-[11px] font-bold text-navy/70 mb-1">
-                      Max Subjects Student Can Pick (e.g., 4 for JAMB)
+                      Add Subject(s) Included in This Class
                     </label>
-                    <input
-                      type="number"
-                      min={1}
-                      max={12}
-                      value={modal.max_subjects}
+                    <select
+                      value=""
                       onChange={(e) =>
-                        setModal((prev) => ({
-                          ...prev,
-                          max_subjects: e.target.value,
-                        }))
+                        addSubjectToField("fixed_subjects", e.target.value)
                       }
-                      className="w-full px-3 py-2 rounded-xl border border-navy/15 bg-white text-sm font-bold text-navy"
-                    />
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                    >
+                      <option value="">
+                        {availableFixedOptions.length > 0
+                          ? "Select a subject from Subject Bank..."
+                          : "All active subjects added"}
+                      </option>
+                      {availableFixedOptions.map((subj) => (
+                        <option key={subj.id} value={subj.name}>
+                          {subj.name} ({subj.category || "General"})
+                        </option>
+                      ))}
+                    </select>
                   </div>
-                  <p className="text-[11px] text-ink/70 pt-3">
-                    Tap any <strong>compulsory</strong> subject(s) below (e.g.,
-                    English Language). Students will pick the remaining slots
-                    from your active subjects.
-                  </p>
-                </div>
-              )}
 
-              <div className="space-y-2">
-                <p className="text-[11px] font-bold text-navy/70">
-                  {modal.subject_mode === "fixed"
-                    ? "Select Included Subject(s):"
-                    : "Select Compulsory Subject(s) (Optional):"}
-                </p>
-
-                <div className="flex flex-wrap gap-1.5">
-                  {subjects.map((subj) => {
-                    const field =
-                      modal.subject_mode === "fixed"
-                        ? "fixed_subjects"
-                        : "required_subjects";
-                    const selected = (modal[field] || []).includes(subj.name);
-                    return (
-                      <button
-                        key={subj.id}
-                        type="button"
-                        onClick={() => toggleArrayField(field, subj.name)}
-                        className={`px-3 py-1 rounded-full text-xs font-bold border ${
-                          selected
-                            ? "bg-gold text-navy border-gold"
-                            : "bg-white text-navy border-navy/15 hover:border-gold"
-                        }`}
-                      >
-                        {selected ? "✓ " : "+ "}
-                        {subj.name}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex gap-2 pt-1 max-w-sm">
-                  <input
-                    type="text"
-                    value={customSubjectInput}
-                    onChange={(e) => setCustomSubjectInput(e.target.value)}
-                    placeholder="Or type subject label..."
-                    className="flex-1 px-3 py-1.5 rounded-xl border border-navy/15 bg-white text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleAddCustomSubjectChip}
-                    className="px-3 py-1.5 rounded-xl bg-navy text-cream text-xs font-bold"
-                  >
-                    Add
-                  </button>
-                </div>
-
-                {(() => {
-                  const field =
-                    modal.subject_mode === "fixed"
-                      ? "fixed_subjects"
-                      : "required_subjects";
-                  const catalogNames = new Set(subjects.map((s) => s.name));
-                  const extras = (modal[field] || []).filter(
-                    (name) => !catalogNames.has(name)
-                  );
-                  if (extras.length === 0) return null;
-                  return (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {extras.map((name) => (
-                        <button
+                  {(modal.fixed_subjects || []).length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {modal.fixed_subjects.map((name) => (
+                        <span
                           key={name}
-                          type="button"
-                          onClick={() => toggleArrayField(field, name)}
-                          className="px-3 py-1 rounded-full text-xs font-bold bg-gold text-navy"
+                          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-navy text-cream text-xs font-bold"
                         >
-                          ✓ {name} ×
-                        </button>
+                          {name}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              removeSubjectFromField("fixed_subjects", name)
+                            }
+                            className="text-gold hover:text-white"
+                            aria-label={`Remove ${name}`}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </span>
                       ))}
                     </div>
-                  );
-                })()}
-              </div>
+                  ) : (
+                    <p className="text-[11px] text-ink/60">
+                      No subjects picked yet — use the dropdown above.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-4">
+                  <div className="grid sm:grid-cols-2 gap-3 items-center">
+                    <div>
+                      <label className="block text-[11px] font-bold text-navy/70 mb-1">
+                        Max Subjects Student Can Pick (e.g., 4 for JAMB)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        max={12}
+                        value={modal.max_subjects}
+                        onChange={(e) =>
+                          setModal((prev) => ({
+                            ...prev,
+                            max_subjects: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl border border-navy/15 bg-white text-sm font-bold text-navy"
+                      />
+                    </div>
+                    <p className="text-[11px] text-ink/70 pt-2 sm:pt-4">
+                      Pick any <strong>compulsory</strong> subject(s) and
+                      optionally limit which <strong>electives</strong> students
+                      can choose from.
+                    </p>
+                  </div>
+
+                  {/* Compulsory Subjects Dropdown */}
+                  <div className="space-y-2">
+                    <label className="block text-[11px] font-bold text-navy/70">
+                      Compulsory Subject(s) (Optional — e.g., English Language)
+                    </label>
+                    <select
+                      value=""
+                      onChange={(e) =>
+                        addSubjectToField("required_subjects", e.target.value)
+                      }
+                      className="w-full px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                    >
+                      <option value="">
+                        {availableRequiredOptions.length > 0
+                          ? "Pick a compulsory subject from Subject Bank..."
+                          : "All active subjects marked compulsory"}
+                      </option>
+                      {availableRequiredOptions.map((subj) => (
+                        <option key={subj.id} value={subj.name}>
+                          {subj.name} ({subj.category || "General"})
+                        </option>
+                      ))}
+                    </select>
+
+                    {(modal.required_subjects || []).length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {modal.required_subjects.map((name) => (
+                          <span
+                            key={name}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gold text-navy text-xs font-bold"
+                          >
+                            {name} (Compulsory)
+                            <button
+                              type="button"
+                              onClick={() =>
+                                removeSubjectFromField(
+                                  "required_subjects",
+                                  name
+                                )
+                              }
+                              className="hover:opacity-70"
+                              aria-label={`Remove ${name}`}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Allowed Elective Subjects Dropdown */}
+                  <div className="space-y-2 pt-2 border-t border-navy/10">
+                    <label className="block text-[11px] font-bold text-navy/70">
+                      Allowed Elective Subject(s) (Leave empty to allow all
+                      active Subject Bank subjects)
+                    </label>
+                    <select
+                      value=""
+                      onChange={(e) =>
+                        addSubjectToField("allowed_subjects", e.target.value)
+                      }
+                      className="w-full px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                    >
+                      <option value="">
+                        {availableAllowedOptions.length > 0
+                          ? "Restrict electives by picking from Subject Bank..."
+                          : "No remaining subjects to add"}
+                      </option>
+                      {availableAllowedOptions.map((subj) => (
+                        <option key={subj.id} value={subj.name}>
+                          {subj.name} ({subj.category || "General"})
+                        </option>
+                      ))}
+                    </select>
+
+                    {(modal.allowed_subjects || []).length > 0 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {modal.allowed_subjects.map((name) => (
+                          <span
+                            key={name}
+                            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white border border-navy/20 text-navy text-xs font-bold"
+                          >
+                            {name}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                removeSubjectFromField("allowed_subjects", name)
+                              }
+                              className="text-rose-600 hover:text-rose-800"
+                              aria-label={`Remove ${name}`}
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-ink/60">
+                        Currently open to all active subjects in your Subject
+                        Bank.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Admin-Defined Class Timetable */}
