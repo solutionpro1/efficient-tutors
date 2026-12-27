@@ -1,163 +1,588 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
-import { ArrowLeft, Video, Plus, Calendar, Radio, X } from "lucide-react";
+import {
+  ArrowLeft,
+  Video,
+  Plus,
+  Calendar,
+  Clock,
+  Radio,
+  X,
+  User,
+  Layers,
+  BookOpen,
+  Search,
+  Trash2,
+  ExternalLink,
+  CheckCircle2,
+  AlertCircle,
+} from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthContext";
 
+const TRACK_BADGES = {
+  one_on_one: {
+    label: "1-on-1 Private",
+    cls: "bg-gold/25 text-navy border-gold/40",
+  },
+  program: {
+    label: "Exam Program",
+    cls: "bg-navy text-gold border-navy",
+  },
+  general_class: {
+    label: "General Class",
+    cls: "bg-sky-100 text-sky-900 border-sky-200",
+  },
+};
+
+const DURATION_OPTIONS = [
+  { value: 60, label: "1 hr" },
+  { value: 90, label: "1 hr 30 mins" },
+  { value: 120, label: "2 hrs" },
+];
+
+function formatDurationLabel(mins = 60) {
+  const m = Number(mins) || 60;
+  if (m === 60) return "1 hr";
+  if (m === 90) return "1 hr 30 mins";
+  if (m === 120) return "2 hrs";
+  if (m % 60 === 0) return `${m / 60} hrs`;
+  return `${m} mins`;
+}
+
+function getDefaultDateTimeLocal() {
+  const d = new Date(Date.now() + 15 * 60 * 1000);
+  const offset = d.getTimezoneOffset();
+  const local = new Date(d.getTime() - offset * 60 * 1000);
+  return local.toISOString().slice(0, 16);
+}
+
 export default function LiveClasses() {
-  const { user, profile, loading } = useAuth();
+  const { user, profile, loading: authLoading } = useAuth();
+
+  const role = profile?.role || "student";
+  const isAdmin = ["admin", "super_admin"].includes(role);
+  const isTutor = role === "tutor";
+  const isStaff = isAdmin || isTutor;
+
+  const [loading, setLoading] = useState(true);
   const [sessions, setSessions] = useState([]);
-  const [courses, setCourses] = useState([]);
+  const [oneOnOnePlans, setOneOnOnePlans] = useState([]);
+  const [groupClasses, setGroupClasses] = useState([]);
+  const [subjectBank, setSubjectBank] = useState([]);
+
   const [activeRoom, setActiveRoom] = useState(null);
   const [showForm, setShowForm] = useState(false);
-  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [busyId, setBusyId] = useState(null);
+
+  // Lobby filters
+  const [search, setSearch] = useState("");
+  const [trackFilter, setTrackFilter] = useState("all"); // all | one_on_one | program | general_class
+  const [statusFilter, setStatusFilter] = useState("upcoming"); // upcoming | ended | all
+
+  const [feedback, setFeedback] = useState({ type: "", text: "" });
 
   const [form, setForm] = useState({
-    course_id: "",
+    mode: "group", // group | one_on_one
+    plan_id: "",
+    group_class_id: "",
+    subject_name: "",
     title: "",
-    scheduled_at: "",
+    scheduled_at: getDefaultDateTimeLocal(),
+    duration_minutes: 60,
+    start_immediately: false,
   });
 
-  const isTutor =
-    profile?.role === "tutor" ||
-    profile?.role === "admin" ||
-    profile?.role === "super_admin";
+  const fetchData = useCallback(async () => {
+    if (!user || authLoading) return;
+    setLoading(true);
 
-  async function fetchData() {
-    setError("");
-    const [sRes, cRes] = await Promise.all([
-      supabase
-        .from("live_sessions")
-        .select("*, courses(title)")
-        .order("scheduled_at", { ascending: true }),
-      supabase.from("courses").select("id, title").order("created_at", { ascending: false }),
-    ]);
+    try {
+      const queries = [
+        supabase
+          .from("live_sessions")
+          .select("*")
+          .order("scheduled_at", { ascending: true }),
+      ];
 
-    if (sRes.error) setError(sRes.error.message);
-    else setSessions(sRes.data || []);
+      if (isStaff) {
+        let plansQuery = supabase
+          .from("student_course_plans")
+          .select(
+            "id, student_id, student_name, subject_name, class_level, duration_minutes, status, assigned_tutor_id"
+          )
+          .in("status", ["active", "confirmed"])
+          .order("student_name", { ascending: true });
 
-    if (cRes.error) setError(cRes.error.message);
-    else {
-      setCourses(cRes.data || []);
-      if (cRes.data?.length && !form.course_id) {
-        setForm((prev) => ({ ...prev, course_id: cRes.data[0].id }));
+        if (isTutor) {
+          plansQuery = plansQuery.eq("assigned_tutor_id", user.id);
+        }
+
+        const classesQuery = isTutor
+          ? supabase
+              .from("group_class_tutors")
+              .select("class_id, group_classes(*)")
+              .eq("tutor_id", user.id)
+          : supabase
+              .from("group_classes")
+              .select("*")
+              .eq("is_active", true)
+              .order("title", { ascending: true });
+
+        const subjectsQuery = supabase
+          .from("subjects")
+          .select("id, name, category")
+          .eq("is_active", true)
+          .order("name", { ascending: true });
+
+        queries.push(plansQuery, classesQuery, subjectsQuery);
       }
+
+      const results = await Promise.all(queries);
+      const sRes = results[0];
+      if (sRes.error) throw sRes.error;
+      setSessions(sRes.data || []);
+
+      if (isStaff) {
+        const pRes = results[1];
+        const cRes = results[2];
+        const subjRes = results[3];
+
+        const loadedPlans = pRes.error ? [] : pRes.data || [];
+        const loadedClasses = cRes.error
+          ? []
+          : isTutor
+          ? (cRes.data || [])
+              .map((row) => row.group_classes)
+              .filter((c) => c && c.is_active)
+          : cRes.data || [];
+        const loadedSubjects = subjRes.error ? [] : subjRes.data || [];
+
+        setOneOnOnePlans(loadedPlans);
+        setGroupClasses(loadedClasses);
+        setSubjectBank(loadedSubjects);
+
+        // Pick sensible default mode based on what this tutor/admin has assigned
+        setForm((prev) => {
+          const defaultMode =
+            prev.mode === "one_on_one" && loadedPlans.length > 0
+              ? "one_on_one"
+              : loadedClasses.length > 0
+              ? "group"
+              : loadedPlans.length > 0
+              ? "one_on_one"
+              : "group";
+
+          const firstClass = loadedClasses[0] || null;
+          const firstPlan = loadedPlans[0] || null;
+
+          return {
+            ...prev,
+            mode: defaultMode,
+            group_class_id: prev.group_class_id || firstClass?.id || "",
+            plan_id: prev.plan_id || firstPlan?.id || "",
+            duration_minutes:
+              defaultMode === "one_on_one" && firstPlan?.duration_minutes
+                ? Number(firstPlan.duration_minutes)
+                : prev.duration_minutes || 60,
+          };
+        });
+      }
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not load live classrooms.",
+      });
+    } finally {
+      setLoading(false);
     }
-  }
+  }, [user, authLoading, isStaff, isTutor]);
 
   useEffect(() => {
-    if (user) fetchData();
-  }, [user]);
+    fetchData();
+  }, [fetchData]);
 
-  if (loading) {
-    return <div className="py-24 text-center text-navy font-semibold">Loading live classes...</div>;
+  const selectedGroupClass = useMemo(() => {
+    return groupClasses.find((c) => c.id === form.group_class_id) || null;
+  }, [groupClasses, form.group_class_id]);
+
+  const selectedOneOnOnePlan = useMemo(() => {
+    return oneOnOnePlans.find((p) => p.id === form.plan_id) || null;
+  }, [oneOnOnePlans, form.plan_id]);
+
+  // Subject dropdown options for the chosen Program / General Class
+  const groupSubjectOptions = useMemo(() => {
+    if (!selectedGroupClass) {
+      return subjectBank.map((s) => s.name);
+    }
+
+    if (selectedGroupClass.subject_mode === "fixed") {
+      const fixed = (selectedGroupClass.fixed_subjects || []).filter(Boolean);
+      if (fixed.length > 0) return fixed;
+    } else {
+      const scoped = [
+        ...(selectedGroupClass.required_subjects || []),
+        ...(selectedGroupClass.allowed_subjects || []),
+      ].filter(Boolean);
+      if (scoped.length > 0) return Array.from(new Set(scoped));
+    }
+
+    return subjectBank.map((s) => s.name);
+  }, [selectedGroupClass, subjectBank]);
+
+  // Keep subject dropdown synced when switching group class
+  useEffect(() => {
+    if (form.mode !== "group") return;
+    if (
+      groupSubjectOptions.length > 0 &&
+      !groupSubjectOptions.includes(form.subject_name)
+    ) {
+      setForm((prev) => ({
+        ...prev,
+        subject_name: groupSubjectOptions[0] || "",
+      }));
+    }
+  }, [form.mode, groupSubjectOptions, form.subject_name]);
+
+  // Sort: live first, then scheduled (soonest first), then ended (newest first)
+  const filteredSessions = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    const list = sessions.filter((s) => {
+      const matchesStatus =
+        statusFilter === "all" ||
+        (statusFilter === "upcoming"
+          ? s.status === "live" || s.status === "scheduled"
+          : s.status === "ended");
+
+      const matchesTrack =
+        trackFilter === "all" || s.session_type === trackFilter;
+
+      const matchesTerm =
+        !term ||
+        String(s.title || "").toLowerCase().includes(term) ||
+        String(s.subject_name || "").toLowerCase().includes(term) ||
+        String(s.class_title || "").toLowerCase().includes(term) ||
+        String(s.student_name || "").toLowerCase().includes(term);
+
+      return matchesStatus && matchesTrack && matchesTerm;
+    });
+
+    const rank = { live: 0, scheduled: 1, ended: 2 };
+    return list.sort((a, b) => {
+      const rDiff = (rank[a.status] ?? 1) - (rank[b.status] ?? 1);
+      if (rDiff !== 0) return rDiff;
+      const tA = new Date(a.scheduled_at).getTime();
+      const tB = new Date(b.scheduled_at).getTime();
+      return a.status === "ended" ? tB - tA : tA - tB;
+    });
+  }, [sessions, search, trackFilter, statusFilter]);
+
+  if (authLoading) {
+    return (
+      <div className="py-24 text-center text-navy font-semibold">
+        Loading live classes...
+      </div>
+    );
   }
   if (!user) return <Navigate to="/login" replace />;
 
+  function openScheduleForm() {
+    setFeedback({ type: "", text: "" });
+    setForm((prev) => ({
+      ...prev,
+      title: "",
+      scheduled_at: getDefaultDateTimeLocal(),
+      start_immediately: false,
+    }));
+    setShowForm(true);
+  }
+
   async function handleSchedule(e) {
     e.preventDefault();
-    setError("");
+    setFeedback({ type: "", text: "" });
 
-    if (!form.course_id) {
-      setError("Please create at least one course in the Learning Hub first.");
+    const isPrivate = form.mode === "one_on_one";
+
+    if (isPrivate && !selectedOneOnOnePlan) {
+      setFeedback({
+        type: "error",
+        text: "Select an assigned 1-on-1 student plan before scheduling.",
+      });
       return;
     }
 
-    const slug = `EfficientTutors-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-
-    const { data, error: err } = await supabase
-      .from("live_sessions")
-      .insert([
-        {
-          course_id: form.course_id,
-          tutor_id: user.id,
-          title: form.title,
-          room_name: slug,
-          scheduled_at: new Date(form.scheduled_at).toISOString(),
-          status: "scheduled",
-        },
-      ])
-      .select("*, courses(title)")
-      .single();
-
-    if (err) {
-      setError(err.message);
+    if (!isPrivate && !selectedGroupClass) {
+      setFeedback({
+        type: "error",
+        text: "Select an Exam Program or General Class before scheduling.",
+      });
       return;
     }
 
-    setSessions([...sessions, data]);
-    setForm({ course_id: courses[0]?.id || "", title: "", scheduled_at: "" });
-    setShowForm(false);
+    const cleanTitle = form.title.trim();
+    if (!cleanTitle) {
+      setFeedback({ type: "error", text: "Session title is required." });
+      return;
+    }
+
+    setSaving(true);
+
+    try {
+      const slug = `EfficientTutors-${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 7)}`;
+
+      const scheduledIso = form.start_immediately
+        ? new Date().toISOString()
+        : new Date(form.scheduled_at).toISOString();
+
+      const payload = isPrivate
+        ? {
+            tutor_id: user.id,
+            session_type: "one_on_one",
+            plan_id: selectedOneOnOnePlan.id,
+            student_id: selectedOneOnOnePlan.student_id,
+            student_name: selectedOneOnOnePlan.student_name || "Student",
+            subject_name: selectedOneOnOnePlan.subject_name,
+            class_title: `${selectedOneOnOnePlan.subject_name} (1-on-1)`,
+            group_class_id: null,
+            title: cleanTitle,
+            room_name: slug,
+            scheduled_at: scheduledIso,
+            duration_minutes:
+              Number(form.duration_minutes) ||
+              Number(selectedOneOnOnePlan.duration_minutes) ||
+              60,
+            status: form.start_immediately ? "live" : "scheduled",
+          }
+        : {
+            tutor_id: user.id,
+            session_type:
+              selectedGroupClass.class_type === "general_class"
+                ? "general_class"
+                : "program",
+            group_class_id: selectedGroupClass.id,
+            class_title: selectedGroupClass.title,
+            subject_name: form.subject_name || null,
+            plan_id: null,
+            student_id: null,
+            student_name: null,
+            title: cleanTitle,
+            room_name: slug,
+            scheduled_at: scheduledIso,
+            duration_minutes: Number(form.duration_minutes) || 60,
+            status: form.start_immediately ? "live" : "scheduled",
+          };
+
+      const { data: created, error: insErr } = await supabase
+        .from("live_sessions")
+        .insert([payload])
+        .select("*")
+        .single();
+
+      if (insErr) throw insErr;
+
+      setSessions((prev) => [created, ...prev]);
+      setShowForm(false);
+      setFeedback({
+        type: "success",
+        text: form.start_immediately
+          ? `"${created.title}" is now LIVE! Students enrolled in this track can join immediately.`
+          : `Scheduled "${created.title}" cleanly.`,
+      });
+
+      if (form.start_immediately) {
+        setActiveRoom(created);
+      }
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not schedule live class.",
+      });
+    } finally {
+      setSaving(false);
+    }
   }
 
-  async function handleStatusChange(sessionId, newStatus) {
-    const { error: err } = await supabase
-      .from("live_sessions")
-      .update({ status: newStatus })
-      .eq("id", sessionId);
+  async function handleStatusChange(session, newStatus, openAfter = false) {
+    setBusyId(session.id);
+    setFeedback({ type: "", text: "" });
+    try {
+      const { error: err } = await supabase
+        .from("live_sessions")
+        .update({ status: newStatus })
+        .eq("id", session.id);
 
-    if (err) {
-      setError(err.message);
-      return;
+      if (err) throw err;
+
+      const updated = { ...session, status: newStatus };
+      setSessions((prev) =>
+        prev.map((s) => (s.id === session.id ? updated : s))
+      );
+      if (newStatus === "ended" && activeRoom?.id === session.id) {
+        setActiveRoom(null);
+      }
+      if (openAfter) {
+        setActiveRoom(updated);
+      }
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not update session status.",
+      });
+    } finally {
+      setBusyId(null);
     }
-
-    setSessions(
-      sessions.map((s) => (s.id === sessionId ? { ...s, status: newStatus } : s))
-    );
   }
+
+  async function handleDeleteSession(session) {
+    const ok = window.confirm(`Delete live session "${session.title}"?`);
+    if (!ok) return;
+
+    setBusyId(session.id);
+    setFeedback({ type: "", text: "" });
+    try {
+      const { error: err } = await supabase
+        .from("live_sessions")
+        .delete()
+        .eq("id", session.id);
+      if (err) throw err;
+
+      setSessions((prev) => prev.filter((s) => s.id !== session.id));
+      if (activeRoom?.id === session.id) setActiveRoom(null);
+      setFeedback({
+        type: "success",
+        text: `Deleted "${session.title}".`,
+      });
+    } catch (err) {
+      setFeedback({
+        type: "error",
+        text: err.message || "Could not delete session.",
+      });
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  const liveCount = sessions.filter((s) => s.status === "live").length;
+  const displayName = profile?.full_name || user.email || "Participant";
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-7">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
           <Link
             to="/dashboard"
-            className="inline-flex items-center gap-1.5 text-sm font-semibold text-navy/70 hover:text-gold mb-2"
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-gold hover:underline mb-1"
           >
-            <ArrowLeft className="w-4 h-4" /> Back to Dashboard
+            <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
           </Link>
-          <h1 className="text-3xl font-bold text-navy">Live Online Classes</h1>
-          <p className="text-sm text-ink/70 mt-1">
-            Join interactive classes directly inside your browser—no external links needed.
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="text-2xl sm:text-3xl font-bold text-navy">
+              Live Online Classrooms
+            </h1>
+            {liveCount > 0 && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">
+                <Radio className="w-3.5 h-3.5 animate-pulse" /> {liveCount} Live
+                Now
+              </span>
+            )}
+          </div>
+          <p className="text-xs sm:text-sm text-ink/70 mt-1">
+            {isStaff
+              ? "Schedule and launch scoped in-browser rooms for your assigned 1-on-1 students, Exam Programs, and General Classes."
+              : "Only live classrooms for your active 1-on-1 plans, Exam Programs, and General Classes appear here."}
           </p>
         </div>
 
-        {isTutor && (
+        {isStaff && (
           <button
-            onClick={() => setShowForm(!showForm)}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors self-start"
+            type="button"
+            onClick={() => (showForm ? setShowForm(false) : openScheduleForm())}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors self-start md:self-auto shrink-0"
           >
-            <Plus className="w-4 h-4 text-gold" /> Schedule Live Class
+            <Plus className="w-4 h-4 text-gold" />
+            {showForm ? "Close Scheduler" : "Schedule Live Class"}
           </button>
         )}
       </div>
 
-      {error && (
-        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
-          {error}
+      {/* Feedback */}
+      {feedback.text && (
+        <div
+          className={`p-4 rounded-2xl border text-sm flex items-center justify-between gap-3 ${
+            feedback.type === "error"
+              ? "bg-rose-50 border-rose-200 text-rose-800"
+              : "bg-emerald-50 border-emerald-200 text-emerald-800"
+          }`}
+        >
+          <div className="flex items-center gap-2.5">
+            {feedback.type === "error" ? (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedback.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedback({ type: "", text: "" })}
+            className="opacity-60 hover:opacity-100"
+          >
+            <X className="w-4 h-4" />
+          </button>
         </div>
       )}
 
       {/* Embedded In-Browser Classroom */}
       {activeRoom && (
         <div className="bg-navy rounded-3xl overflow-hidden border border-gold/40 shadow-2xl">
-          <div className="px-6 py-4 flex items-center justify-between bg-navy text-cream border-b border-white/10">
-            <div className="flex items-center gap-2.5">
-              <Radio className="w-4 h-4 text-emerald-400 animate-pulse" />
-              <span className="font-bold text-sm sm:text-base">{activeRoom.title}</span>
+          <div className="px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 bg-navy text-cream border-b border-white/10">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <Radio className="w-4 h-4 text-emerald-400 animate-pulse shrink-0" />
+              <div className="min-w-0">
+                <p className="font-bold text-sm sm:text-base truncate">
+                  {activeRoom.title}
+                </p>
+                <p className="text-[11px] text-gold truncate">
+                  {activeRoom.class_title || "Live Classroom"}
+                  {activeRoom.subject_name
+                    ? ` • ${activeRoom.subject_name}`
+                    : ""}
+                  {activeRoom.session_type === "one_on_one" &&
+                  activeRoom.student_name
+                    ? ` • ${activeRoom.student_name}`
+                    : ""}
+                </p>
+              </div>
             </div>
-            <button
-              onClick={() => setActiveRoom(null)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-bold"
-            >
-              <X className="w-4 h-4" /> Leave Class
-            </button>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <a
+                href={`https://meet.jit.si/${activeRoom.room_name}#userInfo.displayName="${encodeURIComponent(
+                  displayName
+                )}"`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-cream text-xs font-bold"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-gold" /> Fullscreen
+              </a>
+              <button
+                type="button"
+                onClick={() => setActiveRoom(null)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
+              >
+                <X className="w-4 h-4" /> Leave Class
+              </button>
+            </div>
           </div>
           <div className="w-full h-[70vh] min-h-[480px] bg-black">
             <iframe
               src={`https://meet.jit.si/${activeRoom.room_name}#userInfo.displayName="${encodeURIComponent(
-                profile?.full_name || user.email
+                displayName
               )}"`}
               title={activeRoom.title}
               allow="camera; microphone; fullscreen; display-capture; autoplay"
@@ -167,52 +592,275 @@ export default function LiveClasses() {
         </div>
       )}
 
-      {/* Tutor: Schedule Session Form */}
-      {isTutor && showForm && (
+      {/* Tutor / Admin: Scoped 3-Tier Live Session Scheduler */}
+      {isStaff && showForm && (
         <form
           onSubmit={handleSchedule}
-          className="bg-white p-6 rounded-2xl border border-navy/10 shadow-sm space-y-4"
+          className="bg-white p-6 sm:p-7 rounded-3xl border border-navy/15 shadow-sm space-y-5"
         >
-          <h2 className="text-lg font-bold text-navy">Schedule a Live Session</h2>
-          <div className="grid sm:grid-cols-3 gap-4">
-            <select
-              required
-              value={form.course_id}
-              onChange={(e) => setForm({ ...form, course_id: e.target.value })}
-              className="px-4 py-2.5 rounded-xl border border-navy/15 bg-white text-sm"
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                Scoped Classroom Scheduler
+              </span>
+              <h2 className="text-xl font-bold text-navy mt-0.5">
+                Schedule or Launch a Live Session
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowForm(false)}
+              className="text-navy/50 hover:text-navy"
             >
-              <option value="">Select Course...</option>
-              {courses.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.title}
-                </option>
-              ))}
-            </select>
-
-            <input
-              type="text"
-              required
-              placeholder="Session Title (e.g. Live Algebra Revision)"
-              value={form.title}
-              onChange={(e) => setForm({ ...form, title: e.target.value })}
-              className="px-4 py-2.5 rounded-xl border border-navy/15 text-sm"
-            />
-
-            <input
-              type="datetime-local"
-              required
-              value={form.scheduled_at}
-              onChange={(e) => setForm({ ...form, scheduled_at: e.target.value })}
-              className="px-4 py-2.5 rounded-xl border border-navy/15 text-sm"
-            />
+              <X className="w-5 h-5" />
+            </button>
           </div>
 
-          <div className="flex gap-3">
+          {/* Track Switcher */}
+          <div className="grid sm:grid-cols-2 gap-3">
+            <button
+              type="button"
+              onClick={() => setForm((prev) => ({ ...prev, mode: "group" }))}
+              className={`p-4 rounded-2xl border-2 text-left transition-all flex items-start gap-3 ${
+                form.mode === "group"
+                  ? "bg-navy text-cream border-navy"
+                  : "bg-cream/50 text-navy border-navy/10 hover:border-gold"
+              }`}
+            >
+              <Layers
+                className={`w-5 h-5 shrink-0 mt-0.5 ${
+                  form.mode === "group" ? "text-gold" : "text-navy/60"
+                }`}
+              />
+              <div>
+                <p className="text-sm font-bold">
+                  Exam Program / General Class
+                </p>
+                <p
+                  className={`text-xs mt-0.5 ${
+                    form.mode === "group" ? "text-cream/75" : "text-ink/65"
+                  }`}
+                >
+                  Visible only to active students enrolled in that cohort (
+                  {groupClasses.length} available)
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                setForm((prev) => ({ ...prev, mode: "one_on_one" }))
+              }
+              className={`p-4 rounded-2xl border-2 text-left transition-all flex items-start gap-3 ${
+                form.mode === "one_on_one"
+                  ? "bg-navy text-cream border-navy"
+                  : "bg-cream/50 text-navy border-navy/10 hover:border-gold"
+              }`}
+            >
+              <User
+                className={`w-5 h-5 shrink-0 mt-0.5 ${
+                  form.mode === "one_on_one" ? "text-gold" : "text-navy/60"
+                }`}
+              />
+              <div>
+                <p className="text-sm font-bold">1-on-1 Private Student</p>
+                <p
+                  className={`text-xs mt-0.5 ${
+                    form.mode === "one_on_one" ? "text-cream/75" : "text-ink/65"
+                  }`}
+                >
+                  Private room visible only to that student (
+                  {oneOnOnePlans.length} active plans)
+                </p>
+              </div>
+            </button>
+          </div>
+
+          {/* Target Picker */}
+          {form.mode === "group" ? (
+            groupClasses.length === 0 ? (
+              <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm">
+                {isTutor
+                  ? "You are not assigned to any active Programs or General Classes yet. Ask Admin to assign you."
+                  : "No active Programs or General Classes exist yet. Create one under Admin Control Center - Programs & Classes."}
+              </div>
+            ) : (
+              <div className="grid sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                    Program / General Class *
+                  </label>
+                  <select
+                    required
+                    value={form.group_class_id}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        group_class_id: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                  >
+                    <option value="">Select class...</option>
+                    {groupClasses.map((cls) => (
+                      <option key={cls.id} value={cls.id}>
+                        [{cls.class_type === "general_class" ? "General" : "Program"}]{" "}
+                        {cls.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                    Subject (From Subject Bank)
+                  </label>
+                  <select
+                    value={form.subject_name}
+                    onChange={(e) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        subject_name: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                  >
+                    <option value="">General / All Subjects</option>
+                    {groupSubjectOptions.map((name) => (
+                      <option key={name} value={name}>
+                        {name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+            )
+          ) : oneOnOnePlans.length === 0 ? (
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm">
+              {isTutor
+                ? "No active paid 1-on-1 students are assigned to you yet."
+                : "No active paid 1-on-1 student plans exist yet."}
+            </div>
+          ) : (
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                Select Active 1-on-1 Student &amp; Subject *
+              </label>
+              <select
+                required
+                value={form.plan_id}
+                onChange={(e) => {
+                  const chosen = oneOnOnePlans.find(
+                    (p) => p.id === e.target.value
+                  );
+                  setForm((prev) => ({
+                    ...prev,
+                    plan_id: e.target.value,
+                    duration_minutes: Number(chosen?.duration_minutes) || 60,
+                  }));
+                }}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+              >
+                <option value="">Select student plan...</option>
+                {oneOnOnePlans.map((plan) => (
+                  <option key={plan.id} value={plan.id}>
+                    {plan.student_name || "Student"} — {plan.subject_name}
+                    {plan.class_level ? ` (${plan.class_level})` : ""}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {/* Session Details */}
+          <div className="grid sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-1">
+              <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                Session Topic / Title *
+              </label>
+              <input
+                type="text"
+                required
+                placeholder="e.g. Quadratic Equations Drill"
+                value={form.title}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, title: e.target.value }))
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm text-navy focus:outline-none focus:border-gold"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                Date &amp; Start Time *
+              </label>
+              <input
+                type="datetime-local"
+                required={!form.start_immediately}
+                disabled={form.start_immediately}
+                value={form.scheduled_at}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, scheduled_at: e.target.value }))
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm text-navy focus:outline-none focus:border-gold disabled:bg-slate-100 disabled:text-slate-400"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                Duration
+              </label>
+              <select
+                value={form.duration_minutes}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    duration_minutes: Number(e.target.value),
+                  }))
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+              >
+                {DURATION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2.5 text-sm font-semibold text-navy cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.start_immediately}
+              onChange={(e) =>
+                setForm((prev) => ({
+                  ...prev,
+                  start_immediately: e.target.checked,
+                }))
+              }
+              className="w-4 h-4 accent-navy rounded"
+            />
+            Start LIVE immediately and open classroom right now
+          </label>
+
+          <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-navy/10">
             <button
               type="submit"
-              className="px-6 py-2.5 rounded-xl bg-gold text-navy font-bold text-sm hover:bg-gold-light"
+              disabled={
+                saving ||
+                (form.mode === "group" && groupClasses.length === 0) ||
+                (form.mode === "one_on_one" && oneOnOnePlans.length === 0)
+              }
+              className="inline-flex items-center gap-2 px-6 py-2.5 rounded-xl bg-navy text-cream font-bold text-sm hover:bg-navy-light disabled:opacity-45"
             >
-              Save Session
+              <Video className="w-4 h-4 text-gold" />
+              {saving
+                ? "Creating Room..."
+                : form.start_immediately
+                ? "Launch Live Room Now"
+                : "Schedule Live Session"}
             </button>
             <button
               type="button"
@@ -225,80 +873,216 @@ export default function LiveClasses() {
         </form>
       )}
 
-      {/* Sessions List */}
-      <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {sessions.length === 0 ? (
-          <div className="md:col-span-2 lg:col-span-3 p-12 rounded-3xl bg-white border border-navy/10 text-center space-y-2">
-            <Video className="w-10 h-10 text-gold mx-auto" />
-            <h2 className="text-xl font-bold text-navy">No Live Classes Scheduled</h2>
-            <p className="text-sm text-ink/70">
-              {isTutor
-                ? "Click 'Schedule Live Class' above to create your first in-browser session."
-                : "Your upcoming live classes will appear here as soon as your tutor schedules them."}
-            </p>
+      {/* Filter Bar */}
+      {sessions.length > 0 && (
+        <div className="flex flex-col lg:flex-row gap-3 lg:items-center justify-between">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search topic, subject, class, student..."
+              className="w-full pl-10 pr-4 py-2 rounded-xl border border-navy/15 bg-white text-sm focus:outline-none focus:border-gold"
+            />
           </div>
-        ) : (
-          sessions.map((session) => (
-            <div
-              key={session.id}
-              className="p-6 rounded-2xl bg-white border border-navy/10 shadow-sm flex flex-col justify-between space-y-5"
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex gap-1 bg-white p-1 rounded-xl border border-navy/10">
+              {[
+                { key: "upcoming", label: "Active & Upcoming" },
+                { key: "ended", label: "Ended" },
+                { key: "all", label: "All" },
+              ].map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.key)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    statusFilter === tab.key
+                      ? "bg-navy text-cream"
+                      : "text-navy/70 hover:text-navy"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <select
+              value={trackFilter}
+              onChange={(e) => setTrackFilter(e.target.value)}
+              className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-xs font-bold text-navy focus:outline-none focus:border-gold"
             >
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-gold uppercase tracking-wider">
-                    {session.courses?.title || "Course Session"}
-                  </span>
-                  <span
-                    className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${
-                      session.status === "live"
-                        ? "bg-emerald-100 text-emerald-800"
-                        : session.status === "ended"
-                        ? "bg-gray-100 text-gray-600"
-                        : "bg-amber-100 text-amber-800"
-                    }`}
-                  >
-                    {session.status}
-                  </span>
+              <option value="all">All Tracks</option>
+              <option value="one_on_one">1-on-1 Private</option>
+              <option value="program">Exam Programs</option>
+              <option value="general_class">General Classes</option>
+            </select>
+          </div>
+        </div>
+      )}
+
+      {/* Sessions Grid */}
+      {loading ? (
+        <div className="py-12 text-center text-sm text-navy/60">
+          Loading your live classrooms...
+        </div>
+      ) : filteredSessions.length === 0 ? (
+        <div className="p-12 rounded-3xl bg-white border border-navy/10 text-center space-y-2.5">
+          <Video className="w-10 h-10 text-gold mx-auto" />
+          <h2 className="text-xl font-bold text-navy">
+            {sessions.length === 0
+              ? "No Live Classes Scheduled Yet"
+              : "No classrooms match your current filter"}
+          </h2>
+          <p className="text-sm text-ink/70 max-w-md mx-auto">
+            {sessions.length === 0
+              ? isStaff
+                ? "Click 'Schedule Live Class' above to launch a private 1-on-1 session or a group cohort classroom."
+                : "Your tutor will schedule your 1-on-1 or group live classes here. Check back before your next appointment slot."
+              : "Try switching between Active & Upcoming, Ended, or All tracks."}
+          </p>
+        </div>
+      ) : (
+        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+          {filteredSessions.map((session) => {
+            const track =
+              TRACK_BADGES[session.session_type] || TRACK_BADGES.program;
+            const isLive = session.status === "live";
+            const isEnded = session.status === "ended";
+            const canManage = isAdmin || session.tutor_id === user.id;
+
+            return (
+              <div
+                key={session.id}
+                className={`p-6 rounded-3xl bg-white border shadow-sm flex flex-col justify-between space-y-5 transition-all ${
+                  isLive
+                    ? "border-emerald-400 ring-1 ring-emerald-200"
+                    : "border-navy/10"
+                }`}
+              >
+                <div className="space-y-3">
+                  {/* Track & Status Badges */}
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase border ${track.cls}`}
+                    >
+                      {track.label}
+                    </span>
+                    <span
+                      className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${
+                        isLive
+                          ? "bg-emerald-100 text-emerald-800"
+                          : isEnded
+                          ? "bg-slate-100 text-slate-600"
+                          : "bg-amber-100 text-amber-900"
+                      }`}
+                    >
+                      {isLive && <Radio className="w-3 h-3 animate-pulse" />}
+                      {session.status}
+                    </span>
+                  </div>
+
+                  <div>
+                    <h3 className="text-lg font-bold text-navy leading-snug">
+                      {session.title}
+                    </h3>
+                    <p className="text-xs font-semibold text-gold mt-0.5">
+                      {session.class_title || "Live Classroom"}
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5 text-xs text-ink/75">
+                    {session.subject_name && (
+                      <p className="inline-flex items-center gap-1.5 mr-3">
+                        <BookOpen className="w-3.5 h-3.5 text-gold shrink-0" />
+                        <span>{session.subject_name}</span>
+                      </p>
+                    )}
+
+                    {session.session_type === "one_on_one" &&
+                      session.student_name && (
+                        <p className="inline-flex items-center gap-1.5">
+                          <User className="w-3.5 h-3.5 text-gold shrink-0" />
+                          <span>Student: {session.student_name}</span>
+                        </p>
+                      )}
+
+                    <p className="flex items-center gap-1.5">
+                      <Calendar className="w-3.5 h-3.5 text-gold shrink-0" />
+                      <span>
+                        {new Date(session.scheduled_at).toLocaleString()}
+                      </span>
+                    </p>
+
+                    <p className="flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5 text-gold shrink-0" />
+                      <span>
+                        {formatDurationLabel(session.duration_minutes)}
+                      </span>
+                    </p>
+                  </div>
                 </div>
 
-                <h3 className="text-xl font-bold text-navy">{session.title}</h3>
-                <p className="inline-flex items-center gap-1.5 text-xs text-ink/70">
-                  <Calendar className="w-3.5 h-3.5 text-gold" />
-                  {new Date(session.scheduled_at).toLocaleString()}
-                </p>
-              </div>
-
-              <div className="space-y-2.5 pt-2 border-t border-navy/5">
-                {session.status !== "ended" && (
-                  <button
-                    onClick={() => setActiveRoom(session)}
-                    className="w-full py-2.5 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors flex items-center justify-center gap-2"
-                  >
-                    <Video className="w-4 h-4 text-gold" /> Join Live Classroom
-                  </button>
-                )}
-
-                {isTutor && (
-                  <div className="flex items-center justify-between gap-2 text-xs">
+                {/* Action Footer */}
+                <div className="space-y-2.5 pt-3 border-t border-navy/10">
+                  {!isEnded && (
                     <button
-                      onClick={() => handleStatusChange(session.id, "live")}
-                      className="flex-1 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 font-semibold hover:bg-emerald-100"
+                      type="button"
+                      onClick={() => setActiveRoom(session)}
+                      className={`w-full py-2.5 rounded-xl text-sm font-bold transition-colors flex items-center justify-center gap-2 ${
+                        isLive
+                          ? "bg-emerald-700 hover:bg-emerald-800 text-white"
+                          : "bg-navy hover:bg-navy-light text-cream"
+                      }`}
                     >
-                      Mark Live
+                      <Video className="w-4 h-4 text-gold" />
+                      {isLive ? "Join Live Classroom Now" : "Enter Classroom"}
                     </button>
-                    <button
-                      onClick={() => handleStatusChange(session.id, "ended")}
-                      className="flex-1 py-1.5 rounded-lg bg-gray-100 text-gray-700 font-semibold hover:bg-gray-200"
-                    >
-                      End Class
-                    </button>
-                  </div>
-                )}
+                  )}
+
+                  {isStaff && canManage && (
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      {!isLive && !isEnded && (
+                        <button
+                          type="button"
+                          disabled={busyId === session.id}
+                          onClick={() =>
+                            handleStatusChange(session, "live", true)
+                          }
+                          className="flex-1 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 font-bold hover:bg-emerald-100 disabled:opacity-50"
+                        >
+                          Go Live &amp; Join
+                        </button>
+                      )}
+                      {!isEnded && (
+                        <button
+                          type="button"
+                          disabled={busyId === session.id}
+                          onClick={() => handleStatusChange(session, "ended")}
+                          className="flex-1 py-1.5 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200 disabled:opacity-50"
+                        >
+                          End Class
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busyId === session.id}
+                        onClick={() => handleDeleteSession(session)}
+                        className="p-1.5 rounded-lg border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                        title="Delete session"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
-            </div>
-          ))
-        )}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

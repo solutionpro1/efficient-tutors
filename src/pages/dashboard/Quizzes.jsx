@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
 import {
   Clock,
@@ -12,11 +12,33 @@ import {
   BookOpen,
   Sparkles,
   Trash2,
+  Download,
+  Upload,
+  FileSpreadsheet,
+  Search,
+  AlertCircle,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthContext";
 
 const OPTION_LETTERS = ["A", "B", "C", "D"];
+
+const EXAM_TYPES = [
+  "UTME (JAMB)",
+  "WAEC / SSCE",
+  "NECO",
+  "BECE",
+  "IGCSE",
+  "SAT",
+  "A-Levels",
+  "General Practice",
+];
+
+const CSV_TEMPLATE_CONTENT = [
+  "question_text,option_a,option_b,option_c,option_d,correct_option,explanation",
+  '"Solve for x: 2x + 6 = 14",2,4,6,8,B,"Subtract 6 from both sides to get 2x = 8, then divide by 2 to get x = 4."',
+  '"Which organelle is known as the powerhouse of the cell?",Nucleus,Ribosome,Mitochondrion,Chloroplast,C,"Mitochondria generate most of the cell\'s ATP supply used for energy."',
+].join("\r\n");
 
 function formatTimer(totalSeconds) {
   const mins = Math.floor(totalSeconds / 60);
@@ -24,14 +46,97 @@ function formatTimer(totalSeconds) {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
+function createBlankQuestion() {
+  return {
+    question_text: "",
+    options: ["", "", "", ""],
+    correct_index: 0,
+    explanation: "",
+  };
+}
+
+function normalizeHeader(header = "") {
+  return String(header)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_|_$/g, "");
+}
+
+function parseCsvRows(text) {
+  const clean = String(text || "").replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    const next = clean[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        field += '"';
+        i += 1;
+      } else if (ch === '"') {
+        inQuotes = false;
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(field.trim());
+      field = "";
+    } else if (ch === "\r" && next === "\n") {
+      row.push(field.trim());
+      if (row.some((cell) => cell !== "")) rows.push(row);
+      row = [];
+      field = "";
+      i += 1;
+    } else if (ch === "\n" || ch === "\r") {
+      row.push(field.trim());
+      if (row.some((cell) => cell !== "")) rows.push(row);
+      row = [];
+      field = "";
+    } else {
+      field += ch;
+    }
+  }
+
+  row.push(field.trim());
+  if (row.some((cell) => cell !== "")) rows.push(row);
+  return rows;
+}
+
+function parseCorrectOption(rawValue, options = []) {
+  const val = String(rawValue || "").trim().toUpperCase();
+  if (val === "A" || val === "OPTION A" || val === "1") return 0;
+  if (val === "B" || val === "OPTION B" || val === "2") return 1;
+  if (val === "C" || val === "OPTION C" || val === "3") return 2;
+  if (val === "D" || val === "OPTION D" || val === "4") return 3;
+  if (val === "0") return 0;
+
+  // Fallback: match exact text of one of the 4 options
+  const matchedIdx = options.findIndex(
+    (opt) => String(opt || "").trim().toUpperCase() === val
+  );
+  return matchedIdx >= 0 ? matchedIdx : null;
+}
+
 export default function Quizzes() {
   const { user, profile } = useAuth();
   const isStaff = ["tutor", "admin", "super_admin"].includes(profile?.role);
+  const isAdmin = ["admin", "super_admin"].includes(profile?.role);
 
   const [quizzes, setQuizzes] = useState([]);
   const [attempts, setAttempts] = useState([]);
+  const [subjectBank, setSubjectBank] = useState([]);
   const [loading, setLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState("");
+
+  // Lobby filter state
+  const [searchTerm, setSearchTerm] = useState("");
+  const [subjectFilter, setSubjectFilter] = useState("All");
 
   // Active CBT session state
   const [activeQuiz, setActiveQuiz] = useState(null);
@@ -46,46 +151,58 @@ export default function Quizzes() {
   // Tutor / Admin quiz builder state
   const [showBuilder, setShowBuilder] = useState(false);
   const [savingQuiz, setSavingQuiz] = useState(false);
+  const [csvFeedback, setCsvFeedback] = useState({ type: "", text: "" });
+  const fileInputRef = useRef(null);
   const [newQuiz, setNewQuiz] = useState({
     title: "",
-    subject: "Mathematics",
+    subject: "",
     exam_type: "UTME (JAMB)",
-    duration_minutes: 5,
-    questions: [
-      {
-        question_text: "",
-        options: ["", "", "", ""],
-        correct_index: 0,
-        explanation: "",
-      },
-    ],
+    duration_minutes: 10,
+    questions: [createBlankQuestion()],
   });
 
   async function loadQuizzesAndAttempts() {
     setLoading(true);
     setErrorMsg("");
     try {
-      const [{ data: quizRows, error: quizErr }, { data: attemptRows }] =
-        await Promise.all([
-          supabase
-            .from("quizzes")
-            .select("*, quiz_questions(id)")
-            .order("created_at", { ascending: false }),
-          user
-            ? supabase
-                .from("quiz_attempts")
-                .select("*")
-                .eq("student_id", user.id)
-                .order("completed_at", { ascending: false })
-            : Promise.resolve({ data: [] }),
-        ]);
+      const [
+        { data: quizRows, error: quizErr },
+        { data: attemptRows },
+        { data: subjectRows },
+      ] = await Promise.all([
+        supabase
+          .from("quizzes")
+          .select("*, quiz_questions(id)")
+          .order("created_at", { ascending: false }),
+        user
+          ? supabase
+              .from("quiz_attempts")
+              .select("*")
+              .eq("student_id", user.id)
+              .order("completed_at", { ascending: false })
+          : Promise.resolve({ data: [] }),
+        supabase
+          .from("subjects")
+          .select("id, name, category")
+          .eq("is_active", true)
+          .order("name", { ascending: true }),
+      ]);
 
       if (quizErr) throw quizErr;
+
+      const activeSubjects = subjectRows || [];
       setQuizzes(quizRows || []);
       setAttempts(attemptRows || []);
+      setSubjectBank(activeSubjects);
+
+      setNewQuiz((prev) => ({
+        ...prev,
+        subject: prev.subject || activeSubjects[0]?.name || "",
+      }));
     } catch (err) {
       setErrorMsg(
-        err.message || "Could not load quizzes. Confirm the quiz tables exist in Supabase."
+        err.message ||
+          "Could not load quizzes. Confirm the quiz tables exist in Supabase."
       );
     } finally {
       setLoading(false);
@@ -95,6 +212,33 @@ export default function Quizzes() {
   useEffect(() => {
     loadQuizzesAndAttempts();
   }, [user]);
+
+  // Lobby filter options (merge Subject Bank + any existing quiz subjects)
+  const lobbySubjects = useMemo(() => {
+    const names = new Set(["All"]);
+    subjectBank.forEach((s) => {
+      if (s.name) names.add(s.name);
+    });
+    quizzes.forEach((q) => {
+      if (q.subject) names.add(q.subject);
+    });
+    return Array.from(names);
+  }, [subjectBank, quizzes]);
+
+  const filteredQuizzes = useMemo(() => {
+    const term = searchTerm.trim().toLowerCase();
+    return quizzes.filter((q) => {
+      const matchesSubject =
+        subjectFilter === "All" ||
+        String(q.subject || "").toLowerCase() === subjectFilter.toLowerCase();
+      const matchesTerm =
+        !term ||
+        String(q.title || "").toLowerCase().includes(term) ||
+        String(q.subject || "").toLowerCase().includes(term) ||
+        String(q.exam_type || "").toLowerCase().includes(term);
+      return matchesSubject && matchesTerm;
+    });
+  }, [quizzes, searchTerm, subjectFilter]);
 
   async function startQuiz(quiz) {
     setErrorMsg("");
@@ -174,6 +318,148 @@ export default function Quizzes() {
     setCurrentIdx(0);
   }
 
+  // --- CSV TEMPLATE DOWNLOAD & BULK UPLOAD ---
+  function handleDownloadCsvTemplate() {
+    const blob = new Blob(["\uFEFF" + CSV_TEMPLATE_CONTENT], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "efficient-tutors-quiz-template.csv";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleCsvUpload(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    setCsvFeedback({ type: "", text: "" });
+    setErrorMsg("");
+
+    try {
+      const text = await file.text();
+      const rows = parseCsvRows(text);
+
+      if (rows.length < 2) {
+        setCsvFeedback({
+          type: "error",
+          text: "The CSV file needs a header row and at least one question row.",
+        });
+        return;
+      }
+
+      const headers = rows[0].map(normalizeHeader);
+      const findCol = (aliases) =>
+        headers.findIndex((h) => aliases.includes(h));
+
+      const qCol = findCol(["question_text", "question", "prompt"]);
+      const aCol = findCol(["option_a", "a", "opt_a", "option_1", "option1"]);
+      const bCol = findCol(["option_b", "b", "opt_b", "option_2", "option2"]);
+      const cCol = findCol(["option_c", "c", "opt_c", "option_3", "option3"]);
+      const dCol = findCol(["option_d", "d", "opt_d", "option_4", "option4"]);
+      const ansCol = findCol([
+        "correct_option",
+        "correct_answer",
+        "correct",
+        "answer",
+        "correct_index",
+      ]);
+      const expCol = findCol(["explanation", "solution", "reason", "note"]);
+
+      if (
+        qCol === -1 ||
+        aCol === -1 ||
+        bCol === -1 ||
+        cCol === -1 ||
+        dCol === -1 ||
+        ansCol === -1
+      ) {
+        setCsvFeedback({
+          type: "error",
+          text: "Missing required CSV columns. Download the template and keep headers: question_text, option_a, option_b, option_c, option_d, correct_option, explanation.",
+        });
+        return;
+      }
+
+      const imported = [];
+      let skippedCount = 0;
+
+      for (let i = 1; i < rows.length; i++) {
+        const cols = rows[i];
+        const qText = (cols[qCol] || "").trim();
+        const opts = [
+          (cols[aCol] || "").trim(),
+          (cols[bCol] || "").trim(),
+          (cols[cCol] || "").trim(),
+          (cols[dCol] || "").trim(),
+        ];
+        const correctIdx = parseCorrectOption(cols[ansCol], opts);
+        const explanation = expCol !== -1 ? (cols[expCol] || "").trim() : "";
+
+        if (!qText || opts.some((o) => !o) || correctIdx === null) {
+          skippedCount += 1;
+          continue;
+        }
+
+        imported.push({
+          question_text: qText,
+          options: opts,
+          correct_index: correctIdx,
+          explanation,
+        });
+      }
+
+      if (imported.length === 0) {
+        setCsvFeedback({
+          type: "error",
+          text: "No valid questions found in this CSV. Check that every row has a question, 4 options, and a valid correct_option (A, B, C, or D).",
+        });
+        return;
+      }
+
+      setNewQuiz((prev) => {
+        const hasOnlyEmptyStarter =
+          prev.questions.length === 1 &&
+          !prev.questions[0].question_text.trim() &&
+          prev.questions[0].options.every((o) => !o.trim());
+
+        return {
+          ...prev,
+          questions: hasOnlyEmptyStarter
+            ? imported
+            : [...prev.questions, ...imported],
+        };
+      });
+
+      setCsvFeedback({
+        type: "success",
+        text: `Imported ${imported.length} ${
+          imported.length === 1 ? "question" : "questions"
+        } from ${file.name}${
+          skippedCount > 0
+            ? ` (${skippedCount} incomplete ${
+                skippedCount === 1 ? "row" : "rows"
+              } skipped)`
+            : ""
+        }. Review below and click Publish CBT Quiz.`,
+      });
+    } catch (err) {
+      setCsvFeedback({
+        type: "error",
+        text: err.message || "Could not read CSV file.",
+      });
+    } finally {
+      if (fileInputRef.current) {
+        fileInputRef.current.value = "";
+      }
+    }
+  }
+
+  // --- BUILDER QUESTION CONTROLS ---
   function updateBuilderQuestion(qIdx, field, value) {
     setNewQuiz((prev) => {
       const updated = [...prev.questions];
@@ -195,15 +481,7 @@ export default function Quizzes() {
   function addBuilderQuestion() {
     setNewQuiz((prev) => ({
       ...prev,
-      questions: [
-        ...prev.questions,
-        {
-          question_text: "",
-          options: ["", "", "", ""],
-          correct_index: 0,
-          explanation: "",
-        },
-      ],
+      questions: [...prev.questions, createBlankQuestion()],
     }));
   }
 
@@ -214,9 +492,39 @@ export default function Quizzes() {
     }));
   }
 
+  function clearAllBuilderQuestions() {
+    setNewQuiz((prev) => ({
+      ...prev,
+      questions: [createBlankQuestion()],
+    }));
+    setCsvFeedback({ type: "", text: "" });
+  }
+
   async function handleCreateQuiz(e) {
     e.preventDefault();
     if (!newQuiz.title.trim()) return;
+    if (!newQuiz.subject) {
+      setErrorMsg(
+        "Select a subject from the Subject Bank before publishing this quiz."
+      );
+      return;
+    }
+
+    const validRows = newQuiz.questions
+      .filter((q) => q.question_text.trim())
+      .map((q, idx) => ({
+        question_text: q.question_text.trim(),
+        options: q.options.map((o) => o.trim() || "Option"),
+        correct_index: Number(q.correct_index) || 0,
+        explanation: q.explanation.trim(),
+        sort_order: idx + 1,
+      }));
+
+    if (validRows.length === 0) {
+      setErrorMsg("Add or upload at least one question before publishing.");
+      return;
+    }
+
     setSavingQuiz(true);
     setErrorMsg("");
 
@@ -227,7 +535,7 @@ export default function Quizzes() {
           title: newQuiz.title.trim(),
           subject: newQuiz.subject,
           exam_type: newQuiz.exam_type,
-          duration_minutes: Number(newQuiz.duration_minutes) || 5,
+          duration_minutes: Number(newQuiz.duration_minutes) || 10,
           is_published: true,
           created_by: user?.id || null,
         })
@@ -236,38 +544,24 @@ export default function Quizzes() {
 
       if (qErr) throw qErr;
 
-      const rows = newQuiz.questions
-        .filter((q) => q.question_text.trim())
-        .map((q, idx) => ({
-          quiz_id: createdQuiz.id,
-          question_text: q.question_text.trim(),
-          options: q.options.map((o) => o.trim() || "Option"),
-          correct_index: Number(q.correct_index) || 0,
-          explanation: q.explanation.trim(),
-          sort_order: idx + 1,
-        }));
+      const rowsWithQuizId = validRows.map((row) => ({
+        ...row,
+        quiz_id: createdQuiz.id,
+      }));
 
-      if (rows.length > 0) {
-        const { error: itemsErr } = await supabase
-          .from("quiz_questions")
-          .insert(rows);
-        if (itemsErr) throw itemsErr;
-      }
+      const { error: itemsErr } = await supabase
+        .from("quiz_questions")
+        .insert(rowsWithQuizId);
+      if (itemsErr) throw itemsErr;
 
       setShowBuilder(false);
+      setCsvFeedback({ type: "", text: "" });
       setNewQuiz({
         title: "",
-        subject: "Mathematics",
+        subject: subjectBank[0]?.name || "",
         exam_type: "UTME (JAMB)",
-        duration_minutes: 5,
-        questions: [
-          {
-            question_text: "",
-            options: ["", "", "", ""],
-            correct_index: 0,
-            explanation: "",
-          },
-        ],
+        duration_minutes: 10,
+        questions: [createBlankQuestion()],
       });
       await loadQuizzesAndAttempts();
     } catch (err) {
@@ -321,7 +615,9 @@ export default function Quizzes() {
 
         {/* Question-by-Question Review */}
         <div className="space-y-4">
-          <h2 className="text-xl font-bold text-navy">Answer Review &amp; Explanations</h2>
+          <h2 className="text-xl font-bold text-navy">
+            Answer Review &amp; Explanations
+          </h2>
           {questions.map((q, idx) => {
             const opts = Array.isArray(q.options) ? q.options : [];
             const chosen = answers[q.id];
@@ -493,7 +789,9 @@ export default function Quizzes() {
                   >
                     {OPTION_LETTERS[optIdx]}
                   </span>
-                  <span className="text-sm sm:text-base font-medium">{opt}</span>
+                  <span className="text-sm sm:text-base font-medium">
+                    {opt}
+                  </span>
                 </button>
               );
             })}
@@ -553,7 +851,8 @@ export default function Quizzes() {
             <ArrowLeft className="w-3.5 h-3.5" /> Back to Dashboard
           </Link>
           <div className="flex items-center gap-2 text-xs uppercase tracking-widest text-gold font-bold">
-            <Sparkles className="w-3.5 h-3.5" /> UTME &amp; WAEC Exam Engine
+            <Sparkles className="w-3.5 h-3.5" /> UTME, WAEC, IGCSE &amp; SAT Exam
+            Engine
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold text-navy">
             CBT Mock Tests &amp; Practice Drills
@@ -567,7 +866,10 @@ export default function Quizzes() {
         {isStaff && (
           <button
             type="button"
-            onClick={() => setShowBuilder((v) => !v)}
+            onClick={() => {
+              setShowBuilder((v) => !v);
+              setCsvFeedback({ type: "", text: "" });
+            }}
             className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors shrink-0"
           >
             <Plus className="w-4 h-4 text-gold" />
@@ -577,8 +879,9 @@ export default function Quizzes() {
       </div>
 
       {errorMsg && (
-        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm">
-          {errorMsg}
+        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{errorMsg}</span>
         </div>
       )}
 
@@ -588,11 +891,43 @@ export default function Quizzes() {
           onSubmit={handleCreateQuiz}
           className="bg-white rounded-3xl border border-navy/15 p-6 sm:p-8 shadow-sm space-y-6"
         >
-          <h2 className="text-xl font-bold text-navy">Create New Mock Quiz</h2>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                Staff Assessment Builder
+              </span>
+              <h2 className="text-xl font-bold text-navy">
+                Create New CBT Mock Quiz
+              </h2>
+            </div>
+            <span className="px-3 py-1 rounded-full bg-cream border border-navy/10 text-xs font-bold text-navy self-start sm:self-auto">
+              {newQuiz.questions.length}{" "}
+              {newQuiz.questions.length === 1 ? "Question" : "Questions"} Loaded
+            </span>
+          </div>
+
+          {subjectBank.length === 0 && (
+            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-3">
+              <span>
+                No active subjects found in the <strong>Subject Bank</strong>.
+                Add subjects first so you can assign this quiz to a subject.
+              </span>
+              {isAdmin && (
+                <Link
+                  to="/dashboard/admin"
+                  className="px-3.5 py-1.5 rounded-xl bg-navy text-cream text-xs font-bold shrink-0"
+                >
+                  Open Subject Bank
+                </Link>
+              )}
+            </div>
+          )}
+
+          {/* Quiz Metadata */}
           <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="sm:col-span-2">
+            <div className="sm:col-span-2 lg:col-span-1">
               <label className="block text-xs font-bold text-navy mb-1">
-                Quiz Title
+                Quiz Title *
               </label>
               <input
                 type="text"
@@ -605,23 +940,47 @@ export default function Quizzes() {
                 className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
               />
             </div>
+
             <div>
               <label className="block text-xs font-bold text-navy mb-1">
-                Subject
+                Subject (From Subject Bank) *
               </label>
               <select
+                required
                 value={newQuiz.subject}
                 onChange={(e) =>
                   setNewQuiz({ ...newQuiz, subject: e.target.value })
                 }
-                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm focus:outline-none focus:border-gold"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
               >
-                <option>Mathematics</option>
-                <option>English Language</option>
-                <option>Sciences</option>
-                <option>Social Sciences</option>
+                <option value="">Select subject...</option>
+                {subjectBank.map((subj) => (
+                  <option key={subj.id} value={subj.name}>
+                    {subj.name} ({subj.category || "General"})
+                  </option>
+                ))}
               </select>
             </div>
+
+            <div>
+              <label className="block text-xs font-bold text-navy mb-1">
+                Exam Type
+              </label>
+              <select
+                value={newQuiz.exam_type}
+                onChange={(e) =>
+                  setNewQuiz({ ...newQuiz, exam_type: e.target.value })
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm focus:outline-none focus:border-gold"
+              >
+                {EXAM_TYPES.map((exam) => (
+                  <option key={exam} value={exam}>
+                    {exam}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <div>
               <label className="block text-xs font-bold text-navy mb-1">
                 Duration (mins)
@@ -629,17 +988,112 @@ export default function Quizzes() {
               <input
                 type="number"
                 min="1"
-                max="120"
+                max="180"
                 value={newQuiz.duration_minutes}
                 onChange={(e) =>
                   setNewQuiz({ ...newQuiz, duration_minutes: e.target.value })
                 }
-                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm font-semibold focus:outline-none focus:border-gold"
               />
             </div>
           </div>
 
-          <div className="space-y-5">
+          {/* Bulk CSV Template Download & Upload Panel */}
+          <div className="p-5 rounded-2xl bg-cream/80 border border-gold/40 space-y-3">
+            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-navy text-gold flex items-center justify-center shrink-0">
+                  <FileSpreadsheet className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-navy">
+                    Bulk Upload Questions via CSV
+                  </h3>
+                  <p className="text-xs text-ink/75 mt-0.5 leading-relaxed">
+                    Download the CSV template, fill in your questions in Excel
+                    or Google Sheets (use{" "}
+                    <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
+                      A
+                    </code>
+                    ,{" "}
+                    <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
+                      B
+                    </code>
+                    ,{" "}
+                    <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
+                      C
+                    </code>{" "}
+                    or{" "}
+                    <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
+                      D
+                    </code>{" "}
+                    for{" "}
+                    <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
+                      correct_option
+                    </code>
+                    ), then upload it here.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleDownloadCsvTemplate}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-navy/15 text-navy text-xs font-bold hover:border-gold transition-colors"
+                >
+                  <Download className="w-3.5 h-3.5 text-gold" /> Download CSV
+                  Template
+                </button>
+
+                <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light transition-colors cursor-pointer">
+                  <Upload className="w-3.5 h-3.5 text-gold" /> Upload CSV File
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={handleCsvUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {csvFeedback.text && (
+              <div
+                className={`p-3 rounded-xl border text-xs font-medium flex items-center gap-2 ${
+                  csvFeedback.type === "error"
+                    ? "bg-rose-50 border-rose-200 text-rose-800"
+                    : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                }`}
+              >
+                {csvFeedback.type === "error" ? (
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                )}
+                <span>{csvFeedback.text}</span>
+              </div>
+            )}
+          </div>
+
+          {/* Questions Editor List */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-bold uppercase tracking-wider text-navy/70">
+                Questions ({newQuiz.questions.length})
+              </p>
+              {newQuiz.questions.length > 1 && (
+                <button
+                  type="button"
+                  onClick={clearAllBuilderQuestions}
+                  className="text-xs font-semibold text-rose-600 hover:underline"
+                >
+                  Reset Questions
+                </button>
+              )}
+            </div>
+
             {newQuiz.questions.map((q, qIdx) => (
               <div
                 key={qIdx}
@@ -718,7 +1172,11 @@ export default function Quizzes() {
                       type="text"
                       value={q.explanation}
                       onChange={(e) =>
-                        updateBuilderQuestion(qIdx, "explanation", e.target.value)
+                        updateBuilderQuestion(
+                          qIdx,
+                          "explanation",
+                          e.target.value
+                        )
                       }
                       placeholder="Brief step-by-step explanation..."
                       className="w-full px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm"
@@ -735,18 +1193,55 @@ export default function Quizzes() {
               onClick={addBuilderQuestion}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-navy/20 text-xs font-bold text-navy hover:border-gold"
             >
-              <Plus className="w-4 h-4" /> Add Another Question
+              <Plus className="w-4 h-4" /> Add Question Manually
             </button>
 
             <button
               type="submit"
-              disabled={savingQuiz}
+              disabled={savingQuiz || subjectBank.length === 0}
               className="px-6 py-2.5 rounded-xl bg-gold text-navy text-sm font-bold hover:bg-gold-light disabled:opacity-50"
             >
-              {savingQuiz ? "Publishing..." : "Publish CBT Quiz"}
+              {savingQuiz
+                ? "Publishing..."
+                : `Publish CBT Quiz (${newQuiz.questions.length} ${
+                    newQuiz.questions.length === 1 ? "Question" : "Questions"
+                  })`}
             </button>
           </div>
         </form>
+      )}
+
+      {/* Search & Subject Filter Bar */}
+      {quizzes.length > 0 && (
+        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+          <div className="relative flex-1 max-w-md">
+            <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search quiz title, subject, or exam..."
+              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-navy/15 bg-white text-sm focus:outline-none focus:border-gold"
+            />
+          </div>
+
+          <div className="flex gap-1.5 overflow-x-auto pb-1">
+            {lobbySubjects.map((subj) => (
+              <button
+                key={subj}
+                type="button"
+                onClick={() => setSubjectFilter(subj)}
+                className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors ${
+                  subjectFilter === subj
+                    ? "bg-navy text-cream"
+                    : "bg-white text-navy border border-navy/15 hover:border-gold"
+                }`}
+              >
+                {subj}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
 
       {/* Available Quizzes Grid */}
@@ -754,24 +1249,34 @@ export default function Quizzes() {
         <div className="p-10 text-center text-sm text-navy/60">
           Loading CBT Mock Tests...
         </div>
-      ) : quizzes.length === 0 ? (
+      ) : filteredQuizzes.length === 0 ? (
         <div className="p-10 rounded-3xl bg-white border border-navy/10 text-center space-y-2">
           <BookOpen className="w-8 h-8 text-gold mx-auto" />
-          <p className="font-bold text-navy">No CBT quizzes published yet.</p>
+          <p className="font-bold text-navy">
+            {quizzes.length === 0
+              ? "No CBT quizzes published yet."
+              : "No quizzes match your current filter."}
+          </p>
           <p className="text-sm text-ink/70">
-            Run the Supabase SQL seed or click Create New CBT Quiz above.
+            {quizzes.length === 0
+              ? isStaff
+                ? "Click Create New CBT Quiz above and upload a CSV template to publish your first test."
+                : "Your tutors are preparing practice drills. Check back shortly."
+              : "Try clearing your search or switching subject filters."}
           </p>
         </div>
       ) : (
         <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {quizzes.map((quiz) => {
+          {filteredQuizzes.map((quiz) => {
             const qCount = quiz.quiz_questions?.length || 0;
             const userAttempts = attempts.filter((a) => a.quiz_id === quiz.id);
             const bestPct =
               userAttempts.length > 0
                 ? Math.max(
                     ...userAttempts.map((a) =>
-                      Math.round((a.score / Math.max(1, a.total_questions)) * 100)
+                      Math.round(
+                        (a.score / Math.max(1, a.total_questions)) * 100
+                      )
                     )
                   )
                 : null;
@@ -797,7 +1302,8 @@ export default function Quizzes() {
                   </h2>
 
                   <p className="text-xs sm:text-sm text-ink/75">
-                    Subject: <strong className="text-navy">{quiz.subject}</strong> •{" "}
+                    Subject:{" "}
+                    <strong className="text-navy">{quiz.subject}</strong> •{" "}
                     {qCount} {qCount === 1 ? "question" : "questions"}
                   </p>
 
@@ -824,7 +1330,9 @@ export default function Quizzes() {
       {/* Recent Attempts Table */}
       {attempts.length > 0 && (
         <div className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-4">
-          <h2 className="text-lg font-bold text-navy">Your Recent CBT Scores</h2>
+          <h2 className="text-lg font-bold text-navy">
+            Your Recent CBT Scores
+          </h2>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
               <thead>
