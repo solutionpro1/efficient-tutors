@@ -29,6 +29,10 @@ import {
   Layers,
   UserCheck,
   Sliders,
+  Bell,
+  ClipboardList,
+  Download,
+  Activity,
 } from "lucide-react";
 import { useAuth } from "../../lib/AuthContext";
 import { useToast } from "../../lib/ToastContext";
@@ -37,6 +41,7 @@ import { SITE } from "../../data/siteContent";
 import LeadsManager from "../../components/LeadsManager";
 import ReceiptModal from "../../components/ReceiptModal";
 import GroupClassesManager from "../../components/GroupClassesManager";
+import Student360Drawer from "../../components/Student360Drawer";
 
 const ROLE_BADGES = {
   super_admin: "bg-navy text-gold border-navy",
@@ -96,6 +101,34 @@ function formatDurationLabel(mins = 60) {
   return `${m} mins`;
 }
 
+function formatHoursDecimal(totalMinutes = 0) {
+  const hrs = Number(totalMinutes || 0) / 60;
+  return Number(hrs.toFixed(2));
+}
+
+function formatTimeAgo(isoStr = "") {
+  if (!isoStr) return "";
+  const date = new Date(isoStr);
+  if (Number.isNaN(date.getTime())) return "";
+  const diffMins = Math.floor((Date.now() - date.getTime()) / 60000);
+  if (diffMins < 1) return "Just now";
+  if (diffMins < 60) return `${diffMins}m ago`;
+  const diffHrs = Math.floor(diffMins / 60);
+  if (diffHrs < 24) return `${diffHrs}h ago`;
+  const diffDays = Math.floor(diffHrs / 24);
+  if (diffDays === 1) return "Yesterday";
+  if (diffDays < 7) return `${diffDays}d ago`;
+  return date.toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function csvEscape(val = "") {
+  const str = String(val ?? "");
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 function getDefaultDueDate(daysAhead = 7) {
   const d = new Date();
   d.setDate(d.getDate() + daysAhead);
@@ -143,6 +176,8 @@ export default function SuperAdmin() {
   const [groupEnrollments, setGroupEnrollments] = useState([]);
   const [studyPlans, setStudyPlans] = useState([]);
   const [invoices, setInvoices] = useState([]);
+  const [recentLeads, setRecentLeads] = useState([]);
+  const [endedSessions, setEndedSessions] = useState([]);
   const [newLeadsCount, setNewLeadsCount] = useState(0);
 
   const [billingSettings, setBillingSettings] = useState({
@@ -157,6 +192,7 @@ export default function SuperAdmin() {
   const [classesError, setClassesError] = useState("");
   const [plansError, setPlansError] = useState("");
   const [billingError, setBillingError] = useState("");
+  const [logsError, setLogsError] = useState("");
 
   const [loading, setLoading] = useState(true);
   const [subjectSearch, setSubjectSearch] = useState("");
@@ -167,6 +203,14 @@ export default function SuperAdmin() {
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState("all");
   const [userSearch, setUserSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
+
+  // Teaching Logs & Payouts filters
+  const [logSearch, setLogSearch] = useState("");
+  const [logTutorFilter, setLogTutorFilter] = useState("all");
+  const [logTrackFilter, setLogTrackFilter] = useState("all");
+  const [logDatePreset, setLogDatePreset] = useState("all"); // all | this_month | last_30 | custom
+  const [logFromDate, setLogFromDate] = useState("");
+  const [logToDate, setLogToDate] = useState("");
 
   const [updatingId, setUpdatingId] = useState(null);
   const [updatingPlanKey, setUpdatingPlanKey] = useState(null);
@@ -180,6 +224,9 @@ export default function SuperAdmin() {
   const [invoiceDraft, setInvoiceDraft] = useState(null);
   const [sendingInvoice, setSendingInvoice] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState(null);
+
+  // Student 360° Slide-Over Drawer
+  const [selectedStudentId, setSelectedStudentId] = useState(null);
 
   const handleChildFeedback = useCallback(
     (fb) => {
@@ -203,11 +250,13 @@ export default function SuperAdmin() {
     setClassesError("");
     setPlansError("");
     setBillingError("");
+    setLogsError("");
 
     try {
       const [
         { data: profileRows, error: profilesErr },
         { count: leadsCount },
+        { data: leadRows },
         { data: subjectRows, error: subjectQueryErr },
         { data: classRows, error: classQueryErr },
         { data: classTutorRows, error: classTutorErr },
@@ -215,6 +264,7 @@ export default function SuperAdmin() {
         { data: planRows, error: planQueryErr },
         { data: settingsRow, error: settingsErr },
         { data: invoiceRows, error: invQueryErr },
+        { data: logRows, error: logQueryErr },
       ] = await Promise.all([
         supabase
           .from("profiles")
@@ -224,6 +274,11 @@ export default function SuperAdmin() {
           .from("inquiries")
           .select("id", { count: "exact", head: true })
           .eq("status", "new"),
+        supabase
+          .from("inquiries")
+          .select("*")
+          .order("created_at", { ascending: false })
+          .limit(8),
         supabase
           .from("subjects")
           .select("*")
@@ -250,12 +305,19 @@ export default function SuperAdmin() {
           .from("invoices")
           .select("*")
           .order("created_at", { ascending: false }),
+        supabase
+          .from("live_sessions")
+          .select("*")
+          .eq("status", "ended")
+          .order("ended_at", { ascending: false })
+          .limit(300),
       ]);
 
       if (profilesErr) throw profilesErr;
 
       setUsers(profileRows || []);
       setNewLeadsCount(leadsCount || 0);
+      setRecentLeads(Array.isArray(leadRows) ? leadRows : []);
 
       if (subjectQueryErr) {
         setSubjectsError(subjectQueryErr.message || "Could not load subjects.");
@@ -306,6 +368,16 @@ export default function SuperAdmin() {
       } else {
         setInvoices(invoiceRows || []);
       }
+
+      if (logQueryErr) {
+        setLogsError(
+          logQueryErr.message ||
+            "Could not load completed live session logs. Confirm Phase 2 SQL was run."
+        );
+        setEndedSessions([]);
+      } else {
+        setEndedSessions(logRows || []);
+      }
     } catch (err) {
       toast.error(
         err.message || "Could not load admin data from Supabase.",
@@ -332,6 +404,14 @@ export default function SuperAdmin() {
     return map;
   }, [users]);
 
+  const groupClassesById = useMemo(() => {
+    const map = {};
+    groupClasses.forEach((c) => {
+      map[c.id] = c;
+    });
+    return map;
+  }, [groupClasses]);
+
   const assignableTutors = useMemo(() => {
     return users.filter((u) =>
       ["tutor", "admin", "super_admin"].includes(u.role)
@@ -353,6 +433,44 @@ export default function SuperAdmin() {
     });
     return map;
   }, [subjects]);
+
+  // Student 360° drawer datasets
+  const selectedStudent = useMemo(() => {
+    if (!selectedStudentId) return null;
+    return profilesById[selectedStudentId] || null;
+  }, [selectedStudentId, profilesById]);
+
+  const selectedStudentPlans = useMemo(() => {
+    if (!selectedStudentId) return [];
+    return studyPlans.filter((p) => p.student_id === selectedStudentId);
+  }, [selectedStudentId, studyPlans]);
+
+  const selectedStudentEnrollments = useMemo(() => {
+    if (!selectedStudentId) return [];
+    return groupEnrollments.filter((e) => e.student_id === selectedStudentId);
+  }, [selectedStudentId, groupEnrollments]);
+
+  const selectedStudentInvoices = useMemo(() => {
+    if (!selectedStudentId) return [];
+    return invoices.filter((i) => i.student_id === selectedStudentId);
+  }, [selectedStudentId, invoices]);
+
+  function openStudent360(studentId) {
+    if (!studentId || !profilesById[studentId]) {
+      toast.info(
+        "Full profile record was not found for this account.",
+        "Profile Unavailable"
+      );
+      return;
+    }
+    setSelectedStudentId(studentId);
+  }
+
+  function handleStudentProfileUpdated(studentId, patch) {
+    setUsers((prev) =>
+      prev.map((u) => (u.id === studentId ? { ...u, ...patch } : u))
+    );
+  }
 
   // Subjects enabled for 1-on-1 Learning vs. available to pick from Subject Bank dropdown
   const oneOnOneSubjects = useMemo(() => {
@@ -485,6 +603,318 @@ export default function SuperAdmin() {
     billingSettings,
   ]);
 
+  // Unified Admin Activity & Notification Feed
+  const activityFeed = useMemo(() => {
+    const events = [];
+
+    invoices.slice(0, 12).forEach((inv) => {
+      if (inv.status === "paid") {
+        events.push({
+          id: `paid-${inv.id}`,
+          kind: "payment",
+          title: `Payment received: ${formatNaira(inv.amount_ngn)}`,
+          detail: `${inv.student_name || "Student"} • ${
+            inv.class_title || inv.receipt_number || inv.invoice_number
+          }`,
+          timestamp: inv.paid_at || inv.updated_at || inv.created_at,
+          badge: "Paid",
+          badgeCls: "bg-emerald-50 text-emerald-800 border-emerald-200",
+          icon: Banknote,
+          iconCls: "bg-emerald-100 text-emerald-700",
+          onClick: () => setActiveReceipt(inv),
+          actionLabel: "Receipt",
+        });
+      }
+    });
+
+    groupEnrollments.slice(0, 10).forEach((enr) => {
+      const cls = groupClassesById[enr.class_id];
+      events.push({
+        id: `enroll-${enr.id}`,
+        kind: "enrollment",
+        title: `${enr.student_name || "Student"} enrolled in ${
+          cls?.title || "Group Class"
+        }`,
+        detail: `${
+          enr.status === "active" ? "Active enrollment" : "Awaiting checkout"
+        }${(enr.selected_subjects || []).length > 0 ? ` • ${enr.selected_subjects.join(", ")}` : ""}`,
+        timestamp: enr.enrolled_at || enr.created_at,
+        badge: enr.status === "active" ? "Enrolled" : "Unpaid",
+        badgeCls:
+          enr.status === "active"
+            ? "bg-sky-50 text-sky-900 border-sky-200"
+            : "bg-amber-50 text-amber-900 border-amber-200",
+        icon: Layers,
+        iconCls: "bg-sky-100 text-sky-800",
+        onClick: () => openStudent360(enr.student_id),
+        actionLabel: "360°",
+      });
+    });
+
+    groupedStudentPlans
+      .filter((g) => g.hasPending)
+      .slice(0, 8)
+      .forEach((g) => {
+        const latestPlan = g.plans[0];
+        events.push({
+          id: `req-${g.student_id}`,
+          kind: "request",
+          title: `1-on-1 request from ${g.studentName}`,
+          detail: `${g.plans.length} ${
+            g.plans.length === 1 ? "subject" : "subjects"
+          } • Est. ${formatNaira(g.estAmountNgn)}/mo`,
+          timestamp: latestPlan?.updated_at || latestPlan?.created_at,
+          badge: "Action Needed",
+          badgeCls: "bg-amber-50 text-amber-900 border-amber-200",
+          icon: Calendar,
+          iconCls: "bg-amber-100 text-amber-800",
+          onClick: () => {
+            setActiveSection("schedules");
+            setOneOnOneSubTab("schedules");
+          },
+          actionLabel: "Review",
+        });
+      });
+
+    recentLeads.slice(0, 6).forEach((lead) => {
+      const leadName = lead.full_name || lead.name || lead.email || "Visitor";
+      const leadSubject =
+        lead.subject || lead.inquiry_type || lead.topic || "Contact inquiry";
+      events.push({
+        id: `lead-${lead.id}`,
+        kind: "lead",
+        title: `New lead: ${leadName}`,
+        detail: `${leadSubject}${lead.email ? ` • ${lead.email}` : ""}`,
+        timestamp: lead.created_at,
+        badge: lead.status === "new" ? "New Lead" : "Lead",
+        badgeCls:
+          lead.status === "new"
+            ? "bg-gold/25 text-navy border-gold/40"
+            : "bg-slate-100 text-slate-600 border-slate-200",
+        icon: Inbox,
+        iconCls: "bg-gold/20 text-navy",
+        onClick: () => setActiveSection("leads"),
+        actionLabel: "Open",
+      });
+    });
+
+    endedSessions.slice(0, 6).forEach((sess) => {
+      const attendees = Array.isArray(sess.attendees) ? sess.attendees : [];
+      const presentCount = attendees.filter((a) => a.present).length;
+      const mins =
+        Number(sess.actual_duration_minutes) || Number(sess.duration_minutes) || 60;
+      events.push({
+        id: `log-${sess.id}`,
+        kind: "session_log",
+        title: `${sess.tutor_name || "Tutor"} logged "${sess.title}"`,
+        detail: `${formatDurationLabel(mins)}${
+          attendees.length > 0 ? ` • ${presentCount}/${attendees.length} present` : ""
+        }`,
+        timestamp: sess.ended_at || sess.scheduled_at,
+        badge: "Logged",
+        badgeCls: "bg-navy/5 text-navy border-navy/15",
+        icon: ClipboardList,
+        iconCls: "bg-navy/10 text-navy",
+        onClick: () => setActiveSection("logs"),
+        actionLabel: "Log",
+      });
+    });
+
+    return events
+      .filter((e) => e.timestamp)
+      .sort(
+        (a, b) =>
+          new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime()
+      )
+      .slice(0, 10);
+  }, [
+    invoices,
+    groupEnrollments,
+    groupClassesById,
+    groupedStudentPlans,
+    recentLeads,
+    endedSessions,
+  ]);
+
+  // Teaching Logs filtering & per-tutor payout summaries
+  const dateFilteredLogs = useMemo(() => {
+    const now = new Date();
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+    const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const customFrom = logFromDate ? new Date(`${logFromDate}T00:00:00`).getTime() : null;
+    const customTo = logToDate ? new Date(`${logToDate}T23:59:59`).getTime() : null;
+    const term = logSearch.trim().toLowerCase();
+
+    return endedSessions.filter((sess) => {
+      const refTime = new Date(sess.ended_at || sess.scheduled_at).getTime();
+
+      if (logDatePreset === "this_month" && refTime < monthStart) return false;
+      if (logDatePreset === "last_30" && refTime < thirtyDaysAgo) return false;
+      if (logDatePreset === "custom") {
+        if (customFrom !== null && refTime < customFrom) return false;
+        if (customTo !== null && refTime > customTo) return false;
+      }
+
+      if (logTrackFilter !== "all" && sess.session_type !== logTrackFilter) {
+        return false;
+      }
+
+      if (term) {
+        const tutorLabel =
+          sess.tutor_name ||
+          profilesById[sess.tutor_id]?.full_name ||
+          profilesById[sess.tutor_id]?.email ||
+          "";
+        const haystack = [
+          tutorLabel,
+          sess.title,
+          sess.subject_name,
+          sess.class_title,
+          sess.student_name,
+          sess.topic_summary,
+          sess.homework_note,
+        ]
+          .filter(Boolean)
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(term)) return false;
+      }
+
+      return true;
+    });
+  }, [
+    endedSessions,
+    logDatePreset,
+    logFromDate,
+    logToDate,
+    logTrackFilter,
+    logSearch,
+    profilesById,
+  ]);
+
+  const tutorPayoutSummary = useMemo(() => {
+    const map = {};
+    dateFilteredLogs.forEach((sess) => {
+      const tid = sess.tutor_id || "unknown";
+      const tProfile = profilesById[tid];
+      const name =
+        sess.tutor_name ||
+        tProfile?.full_name ||
+        tProfile?.email ||
+        "Instructor";
+      const mins =
+        Number(sess.actual_duration_minutes) ||
+        Number(sess.duration_minutes) ||
+        60;
+
+      if (!map[tid]) {
+        map[tid] = {
+          tutorId: tid,
+          name,
+          email: tProfile?.email || "",
+          totalSessions: 0,
+          oneOnOneCount: 0,
+          groupCount: 0,
+          totalMinutes: 0,
+        };
+      }
+
+      map[tid].totalSessions += 1;
+      map[tid].totalMinutes += mins;
+      if (sess.session_type === "one_on_one") map[tid].oneOnOneCount += 1;
+      else map[tid].groupCount += 1;
+    });
+
+    return Object.values(map).sort((a, b) => b.totalMinutes - a.totalMinutes);
+  }, [dateFilteredLogs, profilesById]);
+
+  const filteredTeachingLogs = useMemo(() => {
+    if (logTutorFilter === "all") return dateFilteredLogs;
+    return dateFilteredLogs.filter((s) => (s.tutor_id || "unknown") === logTutorFilter);
+  }, [dateFilteredLogs, logTutorFilter]);
+
+  const logTotals = useMemo(() => {
+    const totalMinutes = filteredTeachingLogs.reduce(
+      (sum, s) =>
+        sum + (Number(s.actual_duration_minutes) || Number(s.duration_minutes) || 60),
+      0
+    );
+    const totalAttendees = filteredTeachingLogs.reduce((sum, s) => {
+      const arr = Array.isArray(s.attendees) ? s.attendees : [];
+      return sum + arr.length;
+    }, 0);
+    const presentAttendees = filteredTeachingLogs.reduce((sum, s) => {
+      const arr = Array.isArray(s.attendees) ? s.attendees : [];
+      return sum + arr.filter((a) => a.present).length;
+    }, 0);
+
+    return {
+      sessions: filteredTeachingLogs.length,
+      hours: formatHoursDecimal(totalMinutes),
+      attendanceRate:
+        totalAttendees > 0
+          ? Math.round((presentAttendees / totalAttendees) * 100)
+          : null,
+    };
+  }, [filteredTeachingLogs]);
+
+  function handleExportTeachingLogsCsv() {
+    if (filteredTeachingLogs.length === 0) {
+      toast.warning("No completed session logs to export.", "Nothing to Export");
+      return;
+    }
+
+    const header =
+      "Ended Date,Host Tutor,Tutor Email,Track,Session Title,Class / Subject,Student,Duration (mins),Delivered Hours,Present Count,Total Roster,Topic Covered,Homework / Note";
+    const lines = filteredTeachingLogs.map((s) => {
+      const tProfile = profilesById[s.tutor_id];
+      const tutorName =
+        s.tutor_name || tProfile?.full_name || tProfile?.email || "Instructor";
+      const mins =
+        Number(s.actual_duration_minutes) || Number(s.duration_minutes) || 60;
+      const attendees = Array.isArray(s.attendees) ? s.attendees : [];
+      const presentCount = attendees.filter((a) => a.present).length;
+      const trackLabel = TRACK_BADGES[s.session_type]?.label || s.session_type;
+
+      return [
+        s.ended_at
+          ? new Date(s.ended_at).toLocaleString()
+          : new Date(s.scheduled_at).toLocaleString(),
+        tutorName,
+        tProfile?.email || "",
+        trackLabel,
+        s.title || "",
+        [s.class_title, s.subject_name].filter(Boolean).join(" - "),
+        s.student_name || "Cohort",
+        mins,
+        formatHoursDecimal(mins),
+        presentCount,
+        attendees.length,
+        s.topic_summary || "",
+        s.homework_note || "",
+      ]
+        .map(csvEscape)
+        .join(",");
+    });
+
+    const csv = [header, ...lines].join("\r\n");
+    const blob = new Blob(["\uFEFF" + csv], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `tutor-teaching-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    toast.success(
+      `Exported ${filteredTeachingLogs.length} delivered session logs to CSV.`,
+      "Payroll CSV Ready"
+    );
+  }
+
   const filteredStudentGroups = useMemo(() => {
     const term = planSearch.trim().toLowerCase();
     return groupedStudentPlans.filter((group) => {
@@ -541,7 +971,8 @@ export default function SuperAdmin() {
         !term ||
         String(u.full_name || "").toLowerCase().includes(term) ||
         String(u.email || "").toLowerCase().includes(term) ||
-        String(u.class_level || "").toLowerCase().includes(term);
+        String(u.class_level || "").toLowerCase().includes(term) ||
+        String(u.parent_name || "").toLowerCase().includes(term);
       return matchesRole && matchesSearch;
     });
   }, [users, roleFilter, userSearch]);
@@ -573,6 +1004,8 @@ export default function SuperAdmin() {
       paidRevenue,
       totalUsers: users.length,
       newLeads: newLeadsCount,
+      loggedSessions: endedSessions.length,
+      actionAlerts: pendingStudents + newLeadsCount + unpaidInvoices,
     };
   }, [
     groupedStudentPlans,
@@ -582,6 +1015,7 @@ export default function SuperAdmin() {
     invoices,
     users,
     newLeadsCount,
+    endedSessions,
   ]);
 
   // --- GENERAL LMS SUBJECT BANK CRUD HANDLERS ---
@@ -1292,7 +1726,13 @@ export default function SuperAdmin() {
   }
 
   const navItems = [
-    { key: "overview", label: "Overview", icon: LayoutDashboard, badge: null },
+    {
+      key: "overview",
+      label: "Overview",
+      icon: LayoutDashboard,
+      badge: kpis.actionAlerts > 0 ? kpis.actionAlerts : null,
+      highlight: kpis.actionAlerts > 0,
+    },
     {
       key: "subjects",
       label: "Subject Bank",
@@ -1311,6 +1751,12 @@ export default function SuperAdmin() {
       icon: Calendar,
       badge: kpis.pendingStudents > 0 ? kpis.pendingStudents : null,
       highlight: kpis.pendingStudents > 0,
+    },
+    {
+      key: "logs",
+      label: "Teaching Logs",
+      icon: ClipboardList,
+      badge: kpis.loggedSessions > 0 ? kpis.loggedSessions : null,
     },
     {
       key: "invoices",
@@ -1464,7 +1910,7 @@ export default function SuperAdmin() {
                   {item.label}
                   {item.badge !== null && (
                     <span
-                      className={`ml-0.5 px-1.5 py-0.2 rounded-full text-[10px] ${
+                      className={`ml-0.5 px-1.5 py-0.5 rounded-full text-[10px] leading-none ${
                         isActive
                           ? "bg-gold text-navy"
                           : "bg-navy/10 text-navy"
@@ -1494,19 +1940,17 @@ export default function SuperAdmin() {
                     {profile?.full_name?.split(" ")[0] || "Admin"}
                   </h2>
                   <p className="text-xs sm:text-sm text-cream/75 mt-1">
-                    Add subjects once in your Subject Bank, then pick them by
-                    dropdown for 1-on-1 Learning, Exam Programs, and General
-                    Classes.
+                    Monitor live enrollments, payments, teaching logs, and open
+                    any Student 360° profile directly from one hub.
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2 shrink-0">
                   <button
                     type="button"
-                    onClick={() => setActiveSection("programs")}
+                    onClick={() => setActiveSection("logs")}
                     className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/10 text-cream text-xs sm:text-sm font-bold hover:bg-white/20"
                   >
-                    <Layers className="w-4 h-4 text-gold" /> Programs &amp;
-                    Classes
+                    <ClipboardList className="w-4 h-4 text-gold" /> Teaching Logs
                   </button>
                   <button
                     type="button"
@@ -1624,6 +2068,85 @@ export default function SuperAdmin() {
                 </button>
               </section>
 
+              {/* LIVE ACTIVITY & NOTIFICATION FEED */}
+              <section className="bg-white rounded-3xl border border-navy/10 p-6 shadow-sm space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-9 h-9 rounded-xl bg-navy text-gold flex items-center justify-center shrink-0">
+                      <Bell className="w-4 h-4" />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-navy">
+                        Live Activity &amp; Notification Feed
+                      </h3>
+                      <p className="text-xs text-ink/65">
+                        Recent payments, enrollments, 1-on-1 requests, contact
+                        leads, and logged classes
+                      </p>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-cream border border-navy/10 text-xs font-bold text-navy">
+                    <Activity className="w-3.5 h-3.5 text-gold" />
+                    {activityFeed.length} Recent
+                  </span>
+                </div>
+
+                {activityFeed.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-ink/60 bg-cream/60 rounded-2xl border border-navy/5">
+                    No activity recorded yet. New enrollments, payments, leads,
+                    and teaching logs will appear here automatically.
+                  </div>
+                ) : (
+                  <div className="divide-y divide-navy/5">
+                    {activityFeed.map((item) => {
+                      const ItemIcon = item.icon;
+                      return (
+                        <div
+                          key={item.id}
+                          className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        >
+                          <div className="flex items-start gap-3 min-w-0">
+                            <span
+                              className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 mt-0.5 ${item.iconCls}`}
+                            >
+                              <ItemIcon className="w-4 h-4" />
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <p className="text-sm font-bold text-navy truncate">
+                                  {item.title}
+                                </p>
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${item.badgeCls}`}
+                                >
+                                  {item.badge}
+                                </span>
+                              </div>
+                              <p className="text-xs text-ink/65 truncate">
+                                {item.detail}
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-3 pl-11 sm:pl-0 shrink-0">
+                            <span className="text-[11px] text-ink/55 whitespace-nowrap">
+                              {formatTimeAgo(item.timestamp)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={item.onClick}
+                              className="px-3 py-1 rounded-lg bg-cream border border-navy/15 text-navy text-xs font-bold hover:border-gold transition-colors"
+                            >
+                              {item.actionLabel}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+
               <div className="grid lg:grid-cols-2 gap-6">
                 <section className="bg-white rounded-3xl border border-navy/10 p-6 shadow-sm space-y-4">
                   <div className="flex items-center justify-between">
@@ -1659,9 +2182,13 @@ export default function SuperAdmin() {
                           className="p-4 rounded-2xl bg-cream/60 border border-navy/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                         >
                           <div>
-                            <p className="font-bold text-navy text-sm">
+                            <button
+                              type="button"
+                              onClick={() => openStudent360(g.student_id)}
+                              className="font-bold text-navy text-sm hover:text-gold hover:underline text-left"
+                            >
                               {g.studentName}
-                            </p>
+                            </button>
                             <p className="text-xs text-ink/70">
                               {g.levelBadge ? `${g.levelBadge} • ` : ""}
                               {g.plans.length}{" "}
@@ -1720,9 +2247,13 @@ export default function SuperAdmin() {
                           >
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
-                                <p className="font-bold text-navy text-sm truncate">
+                                <button
+                                  type="button"
+                                  onClick={() => openStudent360(inv.student_id)}
+                                  className="font-bold text-navy text-sm truncate hover:text-gold hover:underline"
+                                >
                                   {inv.student_name || "Student"}
-                                </p>
+                                </button>
                                 <span
                                   className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${track.cls}`}
                                 >
@@ -2184,9 +2715,20 @@ export default function SuperAdmin() {
                           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3 border-b border-navy/10">
                             <div>
                               <div className="flex flex-wrap items-center gap-2">
-                                <h3 className="text-lg font-bold text-navy">
+                                <button
+                                  type="button"
+                                  onClick={() => openStudent360(group.student_id)}
+                                  className="text-lg font-bold text-navy hover:text-gold hover:underline text-left"
+                                >
                                   {group.studentName}
-                                </h3>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openStudent360(group.student_id)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-navy/15 text-[10px] font-bold text-navy hover:border-gold"
+                                >
+                                  <Eye className="w-3 h-3 text-gold" /> 360°
+                                </button>
                                 {group.levelBadge && (
                                   <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-gold/20 text-navy text-xs font-bold">
                                     <GraduationCap className="w-3.5 h-3.5 text-gold" />
@@ -2396,7 +2938,372 @@ export default function SuperAdmin() {
             </section>
           )}
 
-          {/* ================= 5. INVOICES & RECEIPTS SECTION ================= */}
+          {/* ================= 5. TEACHING LOGS & TUTOR PAYOUTS ================= */}
+          {activeSection === "logs" && (
+            <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div>
+                  <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                    Attendance &amp; Payroll Verification
+                  </span>
+                  <h2 className="text-2xl font-bold text-navy mt-0.5">
+                    Teaching Logs &amp; Tutor Hours
+                  </h2>
+                  <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
+                    Powered automatically by tutors&apos; End-Class attendance
+                    and summary logs. Verify delivered hours before monthly
+                    payouts.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleExportTeachingLogsCsv}
+                  disabled={filteredTeachingLogs.length === 0}
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light disabled:opacity-45 self-start lg:self-auto shrink-0"
+                >
+                  <Download className="w-4 h-4 text-gold" /> Export Payroll CSV
+                </button>
+              </div>
+
+              {logsError && (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-sm flex items-start gap-2.5">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{logsError}</span>
+                </div>
+              )}
+
+              {/* Summary KPIs */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div className="p-4 rounded-2xl bg-cream/70 border border-navy/10 flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                      Completed Sessions
+                    </p>
+                    <p className="text-2xl font-bold text-navy mt-0.5">
+                      {logTotals.sessions}
+                    </p>
+                  </div>
+                  <ClipboardList className="w-6 h-6 text-gold" />
+                </div>
+
+                <div className="p-4 rounded-2xl bg-cream/70 border border-navy/10 flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                      Delivered Hours
+                    </p>
+                    <p className="text-2xl font-bold text-navy mt-0.5">
+                      {logTotals.hours} hrs
+                    </p>
+                  </div>
+                  <Clock className="w-6 h-6 text-gold" />
+                </div>
+
+                <div className="p-4 rounded-2xl bg-cream/70 border border-navy/10 flex items-center justify-between">
+                  <div>
+                    <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                      Avg Attendance
+                    </p>
+                    <p className="text-2xl font-bold text-emerald-700 mt-0.5">
+                      {logTotals.attendanceRate !== null
+                        ? `${logTotals.attendanceRate}%`
+                        : "—"}
+                    </p>
+                  </div>
+                  <CheckCircle2 className="w-6 h-6 text-emerald-600" />
+                </div>
+              </div>
+
+              {/* Date Range, Track & Search Filters */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {[
+                    { key: "all", label: "All Time" },
+                    { key: "this_month", label: "This Month" },
+                    { key: "last_30", label: "Last 30 Days" },
+                    { key: "custom", label: "Custom Range" },
+                  ].map((preset) => (
+                    <button
+                      key={preset.key}
+                      type="button"
+                      onClick={() => setLogDatePreset(preset.key)}
+                      className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-colors ${
+                        logDatePreset === preset.key
+                          ? "bg-navy text-cream"
+                          : "bg-cream text-navy border border-navy/10 hover:border-gold"
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                  {logTutorFilter !== "all" && (
+                    <button
+                      type="button"
+                      onClick={() => setLogTutorFilter("all")}
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-gold/25 text-navy text-xs font-bold"
+                    >
+                      Clear tutor filter <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {logDatePreset === "custom" && (
+                  <div className="flex flex-wrap items-center gap-3 p-3.5 rounded-2xl bg-cream/60 border border-navy/10">
+                    <label className="text-xs font-bold text-navy flex items-center gap-2">
+                      From
+                      <input
+                        type="date"
+                        value={logFromDate}
+                        onChange={(e) => setLogFromDate(e.target.value)}
+                        className="px-3 py-1.5 rounded-xl border border-navy/15 bg-white text-xs"
+                      />
+                    </label>
+                    <label className="text-xs font-bold text-navy flex items-center gap-2">
+                      To
+                      <input
+                        type="date"
+                        value={logToDate}
+                        onChange={(e) => setLogToDate(e.target.value)}
+                        className="px-3 py-1.5 rounded-xl border border-navy/15 bg-white text-xs"
+                      />
+                    </label>
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-3">
+                  <div className="relative flex-1 max-w-md">
+                    <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={logSearch}
+                      onChange={(e) => setLogSearch(e.target.value)}
+                      placeholder="Search tutor, topic, student, class..."
+                      className="w-full pl-10 pr-4 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
+                    />
+                  </div>
+                  <select
+                    value={logTrackFilter}
+                    onChange={(e) => setLogTrackFilter(e.target.value)}
+                    className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                  >
+                    <option value="all">All Tracks</option>
+                    <option value="one_on_one">1-on-1 Private</option>
+                    <option value="program">Exam Programs</option>
+                    <option value="general_class">General Classes</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* Per-Tutor Hours Breakdown Cards */}
+              {tutorPayoutSummary.length > 0 && (
+                <div className="space-y-2.5">
+                  <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                    Delivered Hours by Tutor (Click to filter table)
+                  </p>
+                  <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                    {tutorPayoutSummary.map((row) => {
+                      const active = logTutorFilter === row.tutorId;
+                      return (
+                        <button
+                          key={row.tutorId}
+                          type="button"
+                          onClick={() =>
+                            setLogTutorFilter(active ? "all" : row.tutorId)
+                          }
+                          className={`text-left p-4 rounded-2xl border transition-all flex items-center justify-between gap-3 ${
+                            active
+                              ? "bg-navy text-cream border-navy shadow-sm"
+                              : "bg-cream/50 text-navy border-navy/10 hover:border-gold"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-sm truncate">
+                              {row.name}
+                            </p>
+                            <p
+                              className={`text-[11px] mt-0.5 ${
+                                active ? "text-cream/75" : "text-ink/65"
+                              }`}
+                            >
+                              {row.oneOnOneCount} 1-on-1 • {row.groupCount}{" "}
+                              group
+                            </p>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <p
+                              className={`text-lg font-bold ${
+                                active ? "text-gold" : "text-navy"
+                              }`}
+                            >
+                              {formatHoursDecimal(row.totalMinutes)} hrs
+                            </p>
+                            <p
+                              className={`text-[10px] font-semibold ${
+                                active ? "text-cream/70" : "text-ink/60"
+                              }`}
+                            >
+                              {row.totalSessions}{" "}
+                              {row.totalSessions === 1 ? "session" : "sessions"}
+                            </p>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Sessions Log Table */}
+              {loading ? (
+                <div className="py-10 text-center text-sm text-navy/60">
+                  Loading completed session logs...
+                </div>
+              ) : filteredTeachingLogs.length === 0 ? (
+                <div className="py-12 text-center bg-cream/50 rounded-2xl border border-navy/10 space-y-2">
+                  <ClipboardList className="w-9 h-9 text-gold mx-auto" />
+                  <p className="text-sm font-bold text-navy">
+                    {endedSessions.length === 0
+                      ? "No completed class logs yet"
+                      : "No logs match your current filters"}
+                  </p>
+                  <p className="text-xs text-ink/70 max-w-md mx-auto">
+                    Logs populate automatically whenever tutors click{" "}
+                    <strong>End &amp; Log Class</strong> in Live Classrooms.
+                  </p>
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
+                        <th className="py-3 pr-4">Date &amp; Tutor</th>
+                        <th className="py-3 pr-4">Class / Track</th>
+                        <th className="py-3 pr-4">Duration</th>
+                        <th className="py-3 pr-4">Attendance</th>
+                        <th className="py-3">Summary &amp; Next Steps</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-navy/5">
+                      {filteredTeachingLogs.map((sess) => {
+                        const tProfile = profilesById[sess.tutor_id];
+                        const tutorName =
+                          sess.tutor_name ||
+                          tProfile?.full_name ||
+                          tProfile?.email ||
+                          "Instructor";
+                        const track =
+                          TRACK_BADGES[sess.session_type] ||
+                          TRACK_BADGES.program;
+                        const mins =
+                          Number(sess.actual_duration_minutes) ||
+                          Number(sess.duration_minutes) ||
+                          60;
+                        const attendees = Array.isArray(sess.attendees)
+                          ? sess.attendees
+                          : [];
+                        const presentCount = attendees.filter(
+                          (a) => a.present
+                        ).length;
+
+                        return (
+                          <tr key={sess.id} className="hover:bg-cream/40 align-top">
+                            <td className="py-3.5 pr-4 whitespace-nowrap">
+                              <p className="font-bold text-navy text-xs sm:text-sm">
+                                {tutorName}
+                              </p>
+                              <p className="text-[11px] text-ink/60">
+                                {new Date(
+                                  sess.ended_at || sess.scheduled_at
+                                ).toLocaleString([], {
+                                  month: "short",
+                                  day: "numeric",
+                                  hour: "numeric",
+                                  minute: "2-digit",
+                                })}
+                              </p>
+                            </td>
+
+                            <td className="py-3.5 pr-4">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${track.cls}`}
+                                >
+                                  {track.label}
+                                </span>
+                                {sess.subject_name && (
+                                  <span className="text-[11px] font-semibold text-gold">
+                                    {sess.subject_name}
+                                  </span>
+                                )}
+                              </div>
+                              <p className="font-semibold text-navy text-xs sm:text-sm mt-1">
+                                {sess.title}
+                              </p>
+                              {sess.session_type === "one_on_one" &&
+                                sess.student_id && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      openStudent360(sess.student_id)
+                                    }
+                                    className="text-[11px] text-navy/75 hover:text-gold hover:underline"
+                                  >
+                                    Student: {sess.student_name || "View 360°"}
+                                  </button>
+                                )}
+                            </td>
+
+                            <td className="py-3.5 pr-4 whitespace-nowrap">
+                              <span className="font-bold text-navy">
+                                {formatDurationLabel(mins)}
+                              </span>
+                            </td>
+
+                            <td className="py-3.5 pr-4 whitespace-nowrap">
+                              {attendees.length > 0 ? (
+                                <span
+                                  className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                                    presentCount === attendees.length
+                                      ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                                      : presentCount === 0
+                                      ? "bg-rose-50 text-rose-700 border-rose-200"
+                                      : "bg-amber-50 text-amber-900 border-amber-200"
+                                  }`}
+                                >
+                                  {presentCount}/{attendees.length} Present
+                                </span>
+                              ) : (
+                                <span className="text-xs text-ink/50">—</span>
+                              )}
+                            </td>
+
+                            <td className="py-3.5 text-xs text-ink/75 max-w-xs">
+                              {sess.topic_summary ? (
+                                <p className="text-navy font-medium">
+                                  {sess.topic_summary}
+                                </p>
+                              ) : (
+                                <p className="text-ink/50 italic">
+                                  No topic summary logged
+                                </p>
+                              )}
+                              {sess.homework_note && (
+                                <p className="text-[11px] text-ink/65 mt-0.5">
+                                  <strong>Next:</strong> {sess.homework_note}
+                                </p>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* ================= 6. INVOICES & RECEIPTS SECTION ================= */}
           {activeSection === "invoices" && (
             <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -2529,9 +3436,13 @@ export default function SuperAdmin() {
                             </td>
 
                             <td className="py-3.5 pr-4">
-                              <p className="font-bold text-navy">
+                              <button
+                                type="button"
+                                onClick={() => openStudent360(inv.student_id)}
+                                className="font-bold text-navy hover:text-gold hover:underline text-left"
+                              >
                                 {inv.student_name || "Student"}
-                              </p>
+                              </button>
                               <p className="text-xs text-ink/65">
                                 {inv.student_email || "—"}
                               </p>
@@ -2623,23 +3534,24 @@ export default function SuperAdmin() {
             </section>
           )}
 
-          {/* ================= 6. CONTACT LEADS SECTION ================= */}
+          {/* ================= 7. CONTACT LEADS SECTION ================= */}
           {activeSection === "leads" && <LeadsManager />}
 
-          {/* ================= 7. USERS & ROLES SECTION ================= */}
+          {/* ================= 8. USERS & ROLES SECTION ================= */}
           {activeSection === "users" && (
             <section className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-6">
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 <div>
                   <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                    Access Control
+                    Access Control &amp; Profiles
                   </span>
                   <h2 className="text-2xl font-bold text-navy mt-0.5">
                     Users &amp; Role Management
                   </h2>
                   <p className="text-xs sm:text-sm text-ink/70 mt-0.5">
-                    Promote verified instructors to Tutor or Admin, or inspect
-                    student profiles.
+                    Click any student&apos;s name (or <strong>360°</strong>) to
+                    open their full profile, enrollments, billing, CBT average,
+                    and Parent/Guardian contact.
                   </p>
                 </div>
 
@@ -2683,32 +3595,43 @@ export default function SuperAdmin() {
                     <thead>
                       <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
                         <th className="py-3 pr-4">User</th>
-                        <th className="py-3 pr-4">Class / Level</th>
+                        <th className="py-3 pr-4">Class / Guardian</th>
                         <th className="py-3 pr-4">Role</th>
                         <th className="py-3 pr-4">Joined</th>
-                        <th className="py-3 text-right">Change Role</th>
+                        <th className="py-3 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-navy/5">
                       {filteredUsers.map((account) => {
                         const isSelf = account.id === user?.id;
                         const roleKey = account.role || "student";
+                        const isStudentAccount = roleKey === "student";
                         const levelText = formatStudentLevel(
                           account.class_level,
                           account.exam_focus,
                           account.curriculum_track
                         );
+                        const hasGuardian = Boolean(
+                          account.parent_name ||
+                            account.parent_email ||
+                            account.parent_phone
+                        );
+
                         return (
                           <tr key={account.id} className="hover:bg-cream/40">
                             <td className="py-3.5 pr-4">
-                              <p className="font-bold text-navy">
+                              <button
+                                type="button"
+                                onClick={() => setSelectedStudentId(account.id)}
+                                className="font-bold text-navy hover:text-gold hover:underline text-left"
+                              >
                                 {account.full_name || "Unnamed User"}
                                 {isSelf && (
-                                  <span className="ml-2 text-[11px] font-semibold text-gold">
+                                  <span className="ml-2 text-[11px] font-semibold text-gold no-underline">
                                     (You)
                                   </span>
                                 )}
-                              </p>
+                              </button>
                               <p className="text-xs text-ink/65">
                                 {account.email ||
                                   `ID: ${account.id.slice(0, 8)}...`}
@@ -2716,7 +3639,12 @@ export default function SuperAdmin() {
                             </td>
 
                             <td className="py-3.5 pr-4 text-xs text-navy/80">
-                              {levelText || "—"}
+                              <p>{levelText || "—"}</p>
+                              {hasGuardian && (
+                                <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-cream border border-navy/10 text-[10px] font-semibold text-navy">
+                                  Guardian: {account.parent_name || account.parent_email || account.parent_phone}
+                                </span>
+                              )}
                             </td>
 
                             <td className="py-3.5 pr-4">
@@ -2738,23 +3666,38 @@ export default function SuperAdmin() {
                             </td>
 
                             <td className="py-3.5 text-right">
-                              <select
-                                disabled={isSelf || updatingId === account.id}
-                                value={roleKey}
-                                onChange={(e) =>
-                                  handleRoleChange(account, e.target.value)
-                                }
-                                className="px-3 py-1.5 rounded-lg border border-navy/15 bg-white text-xs font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-45"
-                              >
-                                <option value="student">Student</option>
-                                <option value="tutor">Tutor</option>
-                                <option value="admin">Admin</option>
-                                {isSuperAdmin && (
-                                  <option value="super_admin">
-                                    Super Admin
-                                  </option>
+                              <div className="inline-flex items-center justify-end gap-2">
+                                {isStudentAccount && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setSelectedStudentId(account.id)
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cream border border-navy/15 text-navy text-xs font-bold hover:border-gold"
+                                    title="Open Student 360° profile"
+                                  >
+                                    <Eye className="w-3.5 h-3.5 text-gold" />{" "}
+                                    360°
+                                  </button>
                                 )}
-                              </select>
+                                <select
+                                  disabled={isSelf || updatingId === account.id}
+                                  value={roleKey}
+                                  onChange={(e) =>
+                                    handleRoleChange(account, e.target.value)
+                                  }
+                                  className="px-3 py-1.5 rounded-lg border border-navy/15 bg-white text-xs font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-45"
+                                >
+                                  <option value="student">Student</option>
+                                  <option value="tutor">Tutor</option>
+                                  <option value="admin">Admin</option>
+                                  {isSuperAdmin && (
+                                    <option value="super_admin">
+                                      Super Admin
+                                    </option>
+                                  )}
+                                </select>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -2768,7 +3711,20 @@ export default function SuperAdmin() {
         </main>
       </div>
 
-      {/* ================= MODALS ================= */}
+      {/* ================= MODALS & DRAWERS ================= */}
+
+      {/* Student 360° Slide-Over Drawer */}
+      <Student360Drawer
+        student={selectedStudent}
+        plans={selectedStudentPlans}
+        groupEnrollments={selectedStudentEnrollments}
+        groupClassesById={groupClassesById}
+        invoices={selectedStudentInvoices}
+        profilesById={profilesById}
+        onClose={() => setSelectedStudentId(null)}
+        onOpenReceipt={(inv) => setActiveReceipt(inv)}
+        onStudentUpdated={handleStudentProfileUpdated}
+      />
 
       {/* Create / Edit General Subject Bank Modal (No Pricing Clutter) */}
       {subjectModal && (

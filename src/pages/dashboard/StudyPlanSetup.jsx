@@ -6,7 +6,6 @@ import {
   BookOpen,
   Calendar,
   Check,
-  CheckCircle2,
   Clock,
   AlertCircle,
   Globe,
@@ -16,9 +15,11 @@ import {
   Pencil,
   Receipt,
   Layers,
+  Users,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthContext";
+import { useToast } from "../../lib/ToastContext";
 
 const CURRICULUM_CONFIG = {
   nigerian: {
@@ -197,6 +198,7 @@ function parseExamFocus(str) {
 
 export default function StudyPlanSetup({ onComplete }) {
   const { user, profile } = useAuth();
+  const { toast } = useToast();
 
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -210,18 +212,19 @@ export default function StudyPlanSetup({ onComplete }) {
   const [classLevel, setClassLevel] = useState("");
   const [selectedExams, setSelectedExams] = useState([]);
 
+  // Optional Parent / Guardian contact for automatic Invoice & Receipt CC
+  const [parentName, setParentName] = useState("");
+  const [parentPhone, setParentPhone] = useState("");
+  const [parentEmail, setParentEmail] = useState("");
+
   const [subjectSearch, setSubjectSearch] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("All");
 
   const [selectedCourses, setSelectedCourses] = useState([]);
   const [notes, setNotes] = useState("");
 
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-
   const loadData = useCallback(async () => {
     setLoading(true);
-    setError("");
 
     let activeUser = user;
     if (!activeUser) {
@@ -255,16 +258,24 @@ export default function StudyPlanSetup({ onComplete }) {
         .order("created_at", { ascending: true }),
       supabase
         .from("profiles")
-        .select("full_name, curriculum_track, class_level, exam_focus")
+        .select(
+          "full_name, curriculum_track, class_level, exam_focus, parent_name, parent_phone, parent_email"
+        )
         .eq("id", activeUser.id)
         .maybeSingle(),
     ]);
 
     if (subjErr) {
-      setError("Could not load available 1-on-1 subjects: " + subjErr.message);
+      toast.error(
+        "Could not load available 1-on-1 subjects: " + subjErr.message,
+        "Load Failed"
+      );
     }
     if (planErr) {
-      setError("Could not load your study plan: " + planErr.message);
+      toast.error(
+        "Could not load your study plan: " + planErr.message,
+        "Load Failed"
+      );
     }
 
     const activeCatalog = subjectRows || [];
@@ -285,6 +296,9 @@ export default function StudyPlanSetup({ onComplete }) {
     );
     setClassLevel(savedLevel);
     setSelectedExams(savedExams);
+    setParentName(profileRow?.parent_name || "");
+    setParentPhone(profileRow?.parent_phone || "");
+    setParentEmail(profileRow?.parent_email || "");
 
     if (plans.length > 0) {
       const byId = {};
@@ -328,7 +342,7 @@ export default function StudyPlanSetup({ onComplete }) {
     }
 
     setLoading(false);
-  }, [user]);
+  }, [user, toast]);
 
   useEffect(() => {
     loadData();
@@ -338,7 +352,6 @@ export default function StudyPlanSetup({ onComplete }) {
     setCurriculumTrack(nextTrack);
     setClassLevel("");
     setSelectedExams([]);
-    setError("");
   }
 
   function toggleExamFocus(exam) {
@@ -370,8 +383,6 @@ export default function StudyPlanSetup({ onComplete }) {
   }, [availableSubjects, subjectSearch, categoryFilter]);
 
   function toggleSubject(subjectObj) {
-    setError("");
-    setNotice("");
     const exists = selectedCourses.some(
       (c) =>
         (subjectObj.id && c.subject_id === subjectObj.id) ||
@@ -532,13 +543,18 @@ export default function StudyPlanSetup({ onComplete }) {
   }, [selectedCourses]);
 
   function goToStep(targetStep) {
-    setError("");
     if (targetStep >= 2 && !classLevel) {
-      setError("Please select your class level before continuing.");
+      toast.warning(
+        "Please select your class level before continuing.",
+        "Class Level Required"
+      );
       return;
     }
     if (targetStep >= 3 && selectedCourses.length === 0) {
-      setError("Please select at least one subject before scheduling slots.");
+      toast.warning(
+        "Please select at least one subject before scheduling slots.",
+        "Select a Subject"
+      );
       return;
     }
     setStep(targetStep);
@@ -547,24 +563,26 @@ export default function StudyPlanSetup({ onComplete }) {
 
   async function handleSavePlan(e) {
     e.preventDefault();
-    setError("");
-    setNotice("");
 
     if (!classLevel) {
       setStep(1);
-      setError("Please select your class level first.");
+      toast.warning("Please select your class level first.", "Missing Class");
       return;
     }
 
     if (selectedCourses.length === 0) {
       setStep(2);
-      setError("Select at least one subject to build your session schedule.");
+      toast.warning(
+        "Select at least one subject to build your session schedule.",
+        "Missing Subject"
+      );
       return;
     }
 
     if (clashes.length > 0) {
-      setError(
-        "Please resolve the overlapping session times below before submitting."
+      toast.error(
+        "Please resolve the overlapping session times before submitting.",
+        "Schedule Clash"
       );
       return;
     }
@@ -572,7 +590,10 @@ export default function StudyPlanSetup({ onComplete }) {
     for (const course of selectedCourses) {
       for (const slot of course.appointments) {
         if (course.frequency_type === "monthly" && !slot.appointment_date) {
-          setError(`Choose a date for every ${course.subject_name} session.`);
+          toast.warning(
+            `Choose a date for every ${course.subject_name} session.`,
+            "Missing Date"
+          );
           return;
         }
       }
@@ -585,7 +606,7 @@ export default function StudyPlanSetup({ onComplete }) {
     } = await supabase.auth.getUser();
 
     if (!activeUser) {
-      setError("Your session expired. Please log in again.");
+      toast.error("Your session expired. Please log in again.", "Session Expired");
       setSaving(false);
       return;
     }
@@ -600,6 +621,9 @@ export default function StudyPlanSetup({ onComplete }) {
         curriculum_track: curriculumTrack,
         class_level: classLevel,
         exam_focus: examFocusText,
+        parent_name: parentName.trim() || null,
+        parent_phone: parentPhone.trim() || null,
+        parent_email: parentEmail.trim() || null,
       })
       .eq("id", activeUser.id);
 
@@ -609,7 +633,10 @@ export default function StudyPlanSetup({ onComplete }) {
       .eq("student_id", activeUser.id);
 
     if (deleteErr) {
-      setError("Could not update your previous plan: " + deleteErr.message);
+      toast.error(
+        "Could not update your previous plan: " + deleteErr.message,
+        "Update Failed"
+      );
       setSaving(false);
       return;
     }
@@ -639,7 +666,10 @@ export default function StudyPlanSetup({ onComplete }) {
         .single();
 
       if (planErr) {
-        setError(`Failed saving ${course.subject_name}: ${planErr.message}`);
+        toast.error(
+          `Failed saving ${course.subject_name}: ${planErr.message}`,
+          "Save Failed"
+        );
         setSaving(false);
         return;
       }
@@ -662,8 +692,9 @@ export default function StudyPlanSetup({ onComplete }) {
         .insert(appointmentRows);
 
       if (apptErr) {
-        setError(
-          `Saved ${course.subject_name}, but failed saving appointments: ${apptErr.message}`
+        toast.error(
+          `Saved ${course.subject_name}, but failed saving appointments: ${apptErr.message}`,
+          "Save Failed"
         );
         setSaving(false);
         return;
@@ -671,8 +702,10 @@ export default function StudyPlanSetup({ onComplete }) {
     }
 
     setSaving(false);
-    setNotice(
-      "Your 1-on-1 class level, subjects, and session schedule have been submitted! Once approved, your invoice will appear in Invoices & Receipts."
+    toast.success(
+      "Your 1-on-1 study plan has been submitted! Once Admin approves, your invoice will appear in Invoices & Receipts.",
+      "Schedule Submitted",
+      5500
     );
     await loadData();
     if (onComplete) onComplete();
@@ -692,6 +725,9 @@ export default function StudyPlanSetup({ onComplete }) {
     .join(" • ");
   const hasInvoicedOrActive = savedPlans.some((p) =>
     ["invoiced", "active"].includes(p.status)
+  );
+  const hasGuardianInfo = Boolean(
+    parentName.trim() || parentEmail.trim() || parentPhone.trim()
   );
 
   return (
@@ -740,8 +776,6 @@ export default function StudyPlanSetup({ onComplete }) {
                 onClick={() => {
                   setEditing(true);
                   setStep(1);
-                  setNotice("");
-                  setError("");
                 }}
                 className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light transition-colors"
               >
@@ -751,21 +785,6 @@ export default function StudyPlanSetup({ onComplete }) {
           )}
         </div>
       </div>
-
-      {/* Feedback Banners */}
-      {error && (
-        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-center gap-2.5">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
-
-      {notice && (
-        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm flex items-center gap-2.5">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{notice}</span>
-        </div>
-      )}
 
       {/* ================= READ-ONLY SAVED PLAN VIEW ================= */}
       {!editing && savedPlans.length > 0 && (
@@ -811,6 +830,20 @@ export default function StudyPlanSetup({ onComplete }) {
               </p>
             </div>
           </div>
+
+          {hasGuardianInfo && (
+            <div className="p-4 rounded-2xl bg-white border border-navy/10 flex flex-wrap items-center justify-between gap-2 text-xs text-navy">
+              <span className="inline-flex items-center gap-2 font-bold">
+                <Users className="w-4 h-4 text-gold" />
+                Parent / Guardian CC:
+              </span>
+              <span className="text-ink/80">
+                {[parentName, parentEmail, parentPhone]
+                  .filter(Boolean)
+                  .join(" • ")}
+              </span>
+            </div>
+          )}
 
           <div className="grid md:grid-cols-2 gap-5">
             {savedPlans.map((plan) => {
@@ -936,7 +969,7 @@ export default function StudyPlanSetup({ onComplete }) {
             </div>
           </div>
 
-          {/* ---------- STEP 1: CLASS LEVEL & CURRICULUM ---------- */}
+          {/* ---------- STEP 1: CLASS LEVEL, CURRICULUM & OPTIONAL GUARDIAN ---------- */}
           {step === 1 && (
             <section className="bg-white p-6 sm:p-8 rounded-3xl border border-navy/10 shadow-sm space-y-6">
               <div>
@@ -1005,10 +1038,7 @@ export default function StudyPlanSetup({ onComplete }) {
                       <button
                         key={lvl}
                         type="button"
-                        onClick={() => {
-                          setClassLevel(lvl);
-                          setError("");
-                        }}
+                        onClick={() => setClassLevel(lvl)}
                         className={`py-3 px-4 rounded-xl text-sm font-bold border transition-all ${
                           selected
                             ? "bg-navy text-cream border-navy shadow-sm"
@@ -1046,6 +1076,46 @@ export default function StudyPlanSetup({ onComplete }) {
                       </button>
                     );
                   })}
+                </div>
+              </div>
+
+              {/* Optional Parent / Guardian Billing CC */}
+              <div className="p-4 sm:p-5 rounded-2xl bg-cream/60 border border-navy/10 space-y-3">
+                <div className="flex items-start gap-2">
+                  <Users className="w-4 h-4 text-gold shrink-0 mt-0.5" />
+                  <div>
+                    <p className="text-xs font-bold uppercase tracking-wider text-navy">
+                      Parent / Guardian Contact (Optional)
+                    </p>
+                    <p className="text-[11px] text-ink/70 mt-0.5">
+                      Add a parent or sponsor email to automatically CC them on
+                      tuition invoices and official Paystack receipts.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid sm:grid-cols-3 gap-3">
+                  <input
+                    type="text"
+                    placeholder="Parent / Guardian Name"
+                    value={parentName}
+                    onChange={(e) => setParentName(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-xs sm:text-sm text-navy focus:outline-none focus:border-gold"
+                  />
+                  <input
+                    type="tel"
+                    placeholder="Phone / WhatsApp"
+                    value={parentPhone}
+                    onChange={(e) => setParentPhone(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-xs sm:text-sm text-navy focus:outline-none focus:border-gold"
+                  />
+                  <input
+                    type="email"
+                    placeholder="Parent Email (for CC)"
+                    value={parentEmail}
+                    onChange={(e) => setParentEmail(e.target.value)}
+                    className="w-full px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-xs sm:text-sm text-navy focus:outline-none focus:border-gold"
+                  />
                 </div>
               </div>
 

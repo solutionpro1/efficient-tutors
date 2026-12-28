@@ -18,6 +18,10 @@ function format12Hour(timeStr = "") {
   return `${h12}:${String(m).padStart(2, "0")} ${period}`;
 }
 
+function isValidEmail(email = "") {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim());
+}
+
 function adminHeaders(secretKey, extra = {}) {
   const base = secretKey.startsWith("sb_")
     ? { apikey: secretKey }
@@ -229,114 +233,164 @@ export default async function handler(req, res) {
       );
     }
 
-    // 6. Email branded Official Payment Receipt via Resend
+    // 6. Email branded Official Payment Receipt via Resend (with automatic Parent/Guardian CC)
     let emailSent = false;
-    if (resendApiKey && paidInvoice.student_email) {
+    let parentCcSent = false;
+
+    if (resendApiKey) {
       try {
-        const itemsHtml = (paidInvoice.items || [])
-          .map((item) => {
-            const slots = (item.appointments || [])
-              .map((a) => {
-                const when =
-                  a.frequency_type === "weekly"
-                    ? `Every ${escapeHtml(a.day_of_week)}`
-                    : escapeHtml(a.appointment_date);
-                return `${when} (${format12Hour(a.start_time)} – ${format12Hour(a.end_time)})`;
-              })
-              .join("<br/>");
+        let parentName = null;
+        let parentEmail = null;
 
-            const subjectsLine =
-              Array.isArray(item.selected_subjects) &&
-              item.selected_subjects.length > 0
-                ? `<div style="font-size:12px;font-weight:500;color:#0f172a;margin-top:3px;">Subjects: ${escapeHtml(item.selected_subjects.join(", "))}</div>`
-                : "";
+        if (paidInvoice.student_id) {
+          const stuProfRes = await fetch(
+            `${supabaseUrl}/rest/v1/profiles?id=eq.${encodeURIComponent(paidInvoice.student_id)}&select=parent_name,parent_email&limit=1`,
+            { headers: adminHeaders(secretKey) }
+          );
+          if (stuProfRes.ok) {
+            const stuRows = await stuProfRes.json();
+            const rawParentEmail = String(
+              stuRows?.[0]?.parent_email || ""
+            ).trim();
+            if (isValidEmail(rawParentEmail)) {
+              parentEmail = rawParentEmail;
+            }
+            parentName = stuRows?.[0]?.parent_name || null;
+          }
+        }
 
-            const rightCol = isGroupInvoice
-              ? escapeHtml(item.billing_cycle_label || "Package")
-              : `${item.monthly_hours || 0} hrs/mo`;
+        const studentEmail = isValidEmail(paidInvoice.student_email)
+          ? String(paidInvoice.student_email).trim()
+          : null;
 
-            return `
-              <tr>
-                <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;">
-                  ${escapeHtml(item.subject_name)}
-                  ${subjectsLine}
-                  ${slots ? `<div style="font-size:12px;font-weight:400;color:#475569;margin-top:4px;">${slots}</div>` : ""}
-                </td>
-                <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;color:#334155;white-space:nowrap;">
-                  ${rightCol}
-                </td>
-              </tr>
-            `;
-          })
-          .join("");
+        const toList = studentEmail
+          ? [studentEmail]
+          : parentEmail
+          ? [parentEmail]
+          : [];
+        const ccList =
+          studentEmail &&
+          parentEmail &&
+          parentEmail.toLowerCase() !== studentEmail.toLowerCase()
+            ? [parentEmail]
+            : [];
 
-        const origin =
-          req.headers.origin ||
-          (req.headers.host
-            ? `https://${req.headers.host}`
-            : "https://www.efficientscholars.com");
+        if (toList.length > 0) {
+          const itemsHtml = (paidInvoice.items || [])
+            .map((item) => {
+              const slots = (item.appointments || [])
+                .map((a) => {
+                  const when =
+                    a.frequency_type === "weekly"
+                      ? `Every ${escapeHtml(a.day_of_week)}`
+                      : escapeHtml(a.appointment_date);
+                  return `${when} (${format12Hour(a.start_time)} – ${format12Hour(a.end_time)})`;
+                })
+                .join("<br/>");
 
-        const colHeaderLeft = isGroupInvoice
-          ? "Activated Program / Class &amp; Schedule"
-          : "Activated Subject &amp; Session Slots";
-        const colHeaderRight = isGroupInvoice ? "Plan" : "Hours";
+              const subjectsLine =
+                Array.isArray(item.selected_subjects) &&
+                item.selected_subjects.length > 0
+                  ? `<div style="font-size:12px;font-weight:500;color:#0f172a;margin-top:3px;">Subjects: ${escapeHtml(item.selected_subjects.join(", "))}</div>`
+                  : "";
 
-        const html = `
-          <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
-            <div style="background:#0f172a;color:#f8fafc;padding:24px 28px;">
-              <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#d4af37;font-weight:700;">Efficient Tutors • Official Payment Receipt</p>
-              <h1 style="margin:8px 0 0;font-size:22px;">Receipt ${escapeHtml(receiptNumber)}</h1>
-            </div>
-            <div style="padding:24px 28px;color:#1e293b;font-size:14px;line-height:1.6;">
-              <p>Hello <strong>${escapeHtml(paidInvoice.student_name || "Scholar")}</strong>,</p>
-              <p>Thank you! Your payment has been confirmed${paidInvoice.class_title ? ` for <strong>${escapeHtml(paidInvoice.class_title)}</strong>` : ""} and your <strong>Efficient Tutors</strong> student portal is now active.</p>
+              const rightCol = isGroupInvoice
+                ? escapeHtml(item.billing_cycle_label || "Package")
+                : `${item.monthly_hours || 0} hrs/mo`;
 
-              <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:16px;margin:18px 0;">
-                <p style="margin:0 0 4px;font-size:13px;color:#065f46;"><strong>Status:</strong> PAID${paymentChannel === "test_bypass" ? " (Test Mode)" : ""}</p>
-                <p style="margin:0 0 4px;font-size:13px;color:#065f46;"><strong>Invoice No:</strong> ${escapeHtml(paidInvoice.invoice_number)}</p>
-                <p style="margin:0 0 4px;font-size:13px;color:#065f46;"><strong>Reference:</strong> ${escapeHtml(reference)}</p>
-                <p style="margin:8px 0 0;font-size:20px;font-weight:700;color:#064e3b;">Amount Paid: ${formatNaira(paidInvoice.amount_ngn)}</p>
+              return `
+                <tr>
+                  <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:600;color:#0f172a;">
+                    ${escapeHtml(item.subject_name)}
+                    ${subjectsLine}
+                    ${slots ? `<div style="font-size:12px;font-weight:400;color:#475569;margin-top:4px;">${slots}</div>` : ""}
+                  </td>
+                  <td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;text-align:right;color:#334155;white-space:nowrap;">
+                    ${rightCol}
+                  </td>
+                </tr>
+              `;
+            })
+            .join("");
+
+          const origin =
+            req.headers.origin ||
+            (req.headers.host
+              ? `https://${req.headers.host}`
+              : "https://www.efficientscholars.com");
+
+          const colHeaderLeft = isGroupInvoice
+            ? "Activated Program / Class &amp; Schedule"
+            : "Activated Subject &amp; Session Slots";
+          const colHeaderRight = isGroupInvoice ? "Plan" : "Hours";
+
+          const ccNoticeHtml =
+            ccList.length > 0
+              ? `<p style="margin:16px 0 0;font-size:12px;color:#64748b;text-align:center;">Copied to Parent/Guardian: ${escapeHtml(parentName ? `${parentName} (${parentEmail})` : parentEmail)}</p>`
+              : "";
+
+          const html = `
+            <div style="font-family:Arial,sans-serif;max-width:600px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+              <div style="background:#0f172a;color:#f8fafc;padding:24px 28px;">
+                <p style="margin:0;font-size:11px;letter-spacing:2px;text-transform:uppercase;color:#d4af37;font-weight:700;">Efficient Tutors • Official Payment Receipt</p>
+                <h1 style="margin:8px 0 0;font-size:22px;">Receipt ${escapeHtml(receiptNumber)}</h1>
               </div>
+              <div style="padding:24px 28px;color:#1e293b;font-size:14px;line-height:1.6;">
+                <p>Hello <strong>${escapeHtml(paidInvoice.student_name || "Scholar")}</strong>,</p>
+                <p>Thank you! Your payment has been confirmed${paidInvoice.class_title ? ` for <strong>${escapeHtml(paidInvoice.class_title)}</strong>` : ""} and your <strong>Efficient Tutors</strong> student portal is now active.</p>
 
-              <table style="width:100%;border-collapse:collapse;margin:18px 0;font-size:13px;">
-                <thead>
-                  <tr style="background:#f8fafc;">
-                    <th style="text-align:left;padding:10px 12px;border-bottom:2px solid #cbd5e1;color:#0f172a;">${colHeaderLeft}</th>
-                    <th style="text-align:right;padding:10px 12px;border-bottom:2px solid #cbd5e1;color:#0f172a;">${colHeaderRight}</th>
-                  </tr>
-                </thead>
-                <tbody>${itemsHtml}</tbody>
-              </table>
+                <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-radius:12px;padding:16px;margin:18px 0;">
+                  <p style="margin:0 0 4px;font-size:13px;color:#065f46;"><strong>Status:</strong> PAID${paymentChannel === "test_bypass" ? " (Test Mode)" : ""}</p>
+                  <p style="margin:0 0 4px;font-size:13px;color:#065f46;"><strong>Invoice No:</strong> ${escapeHtml(paidInvoice.invoice_number)}</p>
+                  <p style="margin:0 0 4px;font-size:13px;color:#065f46;"><strong>Reference:</strong> ${escapeHtml(reference)}</p>
+                  <p style="margin:8px 0 0;font-size:20px;font-weight:700;color:#064e3b;">Amount Paid: ${formatNaira(paidInvoice.amount_ngn)}</p>
+                </div>
 
-              <div style="text-align:center;margin:26px 0 10px;">
-                <a href="${origin}/dashboard" style="display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;font-weight:700;padding:13px 26px;border-radius:10px;">
-                  Enter Your Unlocked Dashboard
-                </a>
+                <table style="width:100%;border-collapse:collapse;margin:18px 0;font-size:13px;">
+                  <thead>
+                    <tr style="background:#f8fafc;">
+                      <th style="text-align:left;padding:10px 12px;border-bottom:2px solid #cbd5e1;color:#0f172a;">${colHeaderLeft}</th>
+                      <th style="text-align:right;padding:10px 12px;border-bottom:2px solid #cbd5e1;color:#0f172a;">${colHeaderRight}</th>
+                    </tr>
+                  </thead>
+                  <tbody>${itemsHtml}</tbody>
+                </table>
+
+                <div style="text-align:center;margin:26px 0 10px;">
+                  <a href="${origin}/dashboard" style="display:inline-block;background:#0f172a;color:#ffffff;text-decoration:none;font-weight:700;padding:13px 26px;border-radius:10px;">
+                    Enter Your Unlocked Dashboard
+                  </a>
+                </div>
+                ${ccNoticeHtml}
               </div>
             </div>
-          </div>
-        `;
+          `;
 
-        const mailRes = await fetch("https://api.resend.com/emails", {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${resendApiKey}`,
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            from: "Efficient Tutors <noreply@efficientscholars.com>",
-            to: [paidInvoice.student_email],
-            subject: `Payment Receipt ${receiptNumber} — Portal Unlocked!`,
-            html,
-          }),
-        });
-        emailSent = mailRes.ok;
+          const mailRes = await fetch("https://api.resend.com/emails", {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${resendApiKey}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              from: "Efficient Tutors <noreply@efficientscholars.com>",
+              to: toList,
+              ...(ccList.length > 0 ? { cc: ccList } : {}),
+              subject: `Payment Receipt ${receiptNumber} — Portal Unlocked!`,
+              html,
+            }),
+          });
+          emailSent = mailRes.ok;
+          parentCcSent = mailRes.ok && ccList.length > 0;
+        }
       } catch {
         emailSent = false;
       }
     }
 
-    return res.status(200).json({ ok: true, invoice: paidInvoice, emailSent });
+    return res
+      .status(200)
+      .json({ ok: true, invoice: paidInvoice, emailSent, parentCcSent });
   } catch (err) {
     return res.status(500).json({ error: err.message || "Unexpected error." });
   }
