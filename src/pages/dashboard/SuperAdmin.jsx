@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import {
   ArrowLeft,
@@ -31,6 +31,7 @@ import {
   Sliders,
 } from "lucide-react";
 import { useAuth } from "../../lib/AuthContext";
+import { useToast } from "../../lib/ToastContext";
 import { supabase } from "../../lib/supabase";
 import { SITE } from "../../data/siteContent";
 import LeadsManager from "../../components/LeadsManager";
@@ -126,16 +127,9 @@ const EMPTY_SUBJECT_FORM = {
   is_active: true,
 };
 
-const EMPTY_ONE_ON_ONE_MODAL = {
-  isEdit: false,
-  subjectId: "",
-  subjectName: "",
-  hourly_rate_ngn: 5000,
-  weeks_per_month: 4,
-};
-
 export default function SuperAdmin() {
   const { user, profile, loading: authLoading } = useAuth();
+  const { toast, confirm } = useToast();
   const isAdmin = ["admin", "super_admin"].includes(profile?.role);
   const isSuperAdmin = profile?.role === "super_admin";
 
@@ -187,7 +181,21 @@ export default function SuperAdmin() {
   const [sendingInvoice, setSendingInvoice] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState(null);
 
-  const [feedback, setFeedback] = useState({ type: "", text: "" });
+  const handleChildFeedback = useCallback(
+    (fb) => {
+      if (!fb?.text) return;
+      if (fb.type === "error") {
+        toast.error(fb.text, fb.title || "Action Failed");
+      } else if (fb.type === "warning") {
+        toast.warning(fb.text, fb.title || "Heads Up");
+      } else if (fb.type === "info") {
+        toast.info(fb.text, fb.title || "Notice");
+      } else {
+        toast.success(fb.text, fb.title || "Confirmed");
+      }
+    },
+    [toast]
+  );
 
   async function loadAdminData() {
     setLoading(true);
@@ -299,10 +307,10 @@ export default function SuperAdmin() {
         setInvoices(invoiceRows || []);
       }
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not load admin data from Supabase.",
-      });
+      toast.error(
+        err.message || "Could not load admin data from Supabase.",
+        "Load Failed"
+      );
     } finally {
       setLoading(false);
     }
@@ -583,18 +591,16 @@ export default function SuperAdmin() {
 
     const cleanName = subjectModal.name.trim();
     if (!cleanName) {
-      setFeedback({ type: "error", text: "Subject name is required." });
+      toast.error("Subject name is required.", "Missing Field");
       return;
     }
 
     setSavingSubject(true);
-    setFeedback({ type: "", text: "" });
 
     try {
       const nowIso = new Date().toISOString();
 
       if (subjectModal.id) {
-        // Preserve existing 1-on-1 pricing & toggle when editing general subject info
         const { error } = await supabase
           .from("subjects")
           .update({
@@ -606,10 +612,10 @@ export default function SuperAdmin() {
           })
           .eq("id", subjectModal.id);
         if (error) throw error;
-        setFeedback({
-          type: "success",
-          text: `Updated "${cleanName}" in the Subject Bank.`,
-        });
+        toast.success(
+          `Updated "${cleanName}" in the Subject Bank.`,
+          "Subject Updated"
+        );
       } else {
         const { error } = await supabase.from("subjects").insert({
           name: cleanName,
@@ -622,19 +628,16 @@ export default function SuperAdmin() {
           updated_at: nowIso,
         });
         if (error) throw error;
-        setFeedback({
-          type: "success",
-          text: `Added "${cleanName}" to the System Subject Bank. You can now pick it in 1-on-1 Learning or Programs & Classes.`,
-        });
+        toast.success(
+          `Added "${cleanName}" to the Subject Bank. Ready for 1-on-1 & Program dropdowns.`,
+          "Subject Added"
+        );
       }
 
       setSubjectModal(null);
       await loadAdminData();
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not save subject.",
-      });
+      toast.error(err.message || "Could not save subject.", "Save Failed");
     } finally {
       setSavingSubject(false);
     }
@@ -642,7 +645,6 @@ export default function SuperAdmin() {
 
   async function handleToggleSubjectActive(subj) {
     setTogglingSubjectId(subj.id);
-    setFeedback({ type: "", text: "" });
 
     try {
       const nextActive = !subj.is_active;
@@ -660,30 +662,33 @@ export default function SuperAdmin() {
           s.id === subj.id ? { ...s, is_active: nextActive } : s
         )
       );
-      setFeedback({
-        type: "success",
-        text: nextActive
+      toast.success(
+        nextActive
           ? `"${subj.name}" is now active across the LMS.`
           : `"${subj.name}" is now hidden across the LMS.`,
-      });
+        nextActive ? "Subject Active" : "Subject Hidden"
+      );
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not update subject status.",
-      });
+      toast.error(
+        err.message || "Could not update subject status.",
+        "Update Failed"
+      );
     } finally {
       setTogglingSubjectId(null);
     }
   }
 
   async function handleDeleteSubject(subj) {
-    const confirmed = window.confirm(
-      `Delete "${subj.name}" permanently from the Subject Bank? (Tip: Click Hide instead to preserve history.)`
-    );
+    const confirmed = await confirm({
+      title: `Delete "${subj.name}"?`,
+      message:
+        "This permanently removes the subject from the System Subject Bank. Tip: Use Hide instead if you want to preserve historical records.",
+      confirmText: "Delete Subject",
+      tone: "danger",
+    });
     if (!confirmed) return;
 
     setTogglingSubjectId(subj.id);
-    setFeedback({ type: "", text: "" });
 
     try {
       const { error } = await supabase
@@ -693,12 +698,9 @@ export default function SuperAdmin() {
       if (error) throw error;
 
       setSubjects((prev) => prev.filter((s) => s.id !== subj.id));
-      setFeedback({ type: "success", text: `Deleted "${subj.name}".` });
+      toast.success(`Deleted "${subj.name}" from Subject Bank.`, "Deleted");
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not delete subject.",
-      });
+      toast.error(err.message || "Could not delete subject.", "Delete Failed");
     } finally {
       setTogglingSubjectId(null);
     }
@@ -729,15 +731,14 @@ export default function SuperAdmin() {
   async function handleSaveOneOnOneSubject(e) {
     e.preventDefault();
     if (!oneOnOneModal?.subjectId) {
-      setFeedback({
-        type: "error",
-        text: "Please select a subject from the Subject Bank dropdown.",
-      });
+      toast.error(
+        "Please select a subject from the Subject Bank dropdown.",
+        "Missing Subject"
+      );
       return;
     }
 
     setSavingOneOnOne(true);
-    setFeedback({ type: "", text: "" });
 
     try {
       const rate = Math.max(
@@ -766,19 +767,20 @@ export default function SuperAdmin() {
         oneOnOneModal.subjectName ||
         "Subject";
 
+      const wasEdit = oneOnOneModal.isEdit;
       setOneOnOneModal(null);
       await loadAdminData();
-      setFeedback({
-        type: "success",
-        text: oneOnOneModal.isEdit
+      toast.success(
+        wasEdit
           ? `Updated 1-on-1 rate for "${label}" (${formatNaira(rate)}/hr).`
           : `Enabled "${label}" for 1-on-1 Tutoring at ${formatNaira(rate)}/hr.`,
-      });
+        wasEdit ? "Rate Updated" : "1-on-1 Subject Enabled"
+      );
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not save 1-on-1 subject pricing.",
-      });
+      toast.error(
+        err.message || "Could not save 1-on-1 subject pricing.",
+        "Save Failed"
+      );
     } finally {
       setSavingOneOnOne(false);
     }
@@ -786,7 +788,6 @@ export default function SuperAdmin() {
 
   async function handleRemoveFromOneOnOne(subj) {
     setTogglingSubjectId(`1on1:${subj.id}`);
-    setFeedback({ type: "", text: "" });
 
     try {
       const { error } = await supabase
@@ -803,15 +804,15 @@ export default function SuperAdmin() {
           s.id === subj.id ? { ...s, is_one_on_one_enabled: false } : s
         )
       );
-      setFeedback({
-        type: "success",
-        text: `Removed "${subj.name}" from 1-on-1 registration (still kept in Subject Bank).`,
-      });
+      toast.success(
+        `Removed "${subj.name}" from 1-on-1 registration (still kept in Subject Bank).`,
+        "Removed from 1-on-1"
+      );
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not update 1-on-1 subject.",
-      });
+      toast.error(
+        err.message || "Could not update 1-on-1 subject.",
+        "Update Failed"
+      );
     } finally {
       setTogglingSubjectId(null);
     }
@@ -821,7 +822,6 @@ export default function SuperAdmin() {
   async function handleSaveDefaultNote(e) {
     e.preventDefault();
     setSavingNote(true);
-    setFeedback({ type: "", text: "" });
 
     try {
       const { error } = await supabase.from("billing_settings").upsert({
@@ -832,12 +832,12 @@ export default function SuperAdmin() {
         updated_at: new Date().toISOString(),
       });
       if (error) throw error;
-      setFeedback({ type: "success", text: "Default invoice note updated." });
+      toast.success("Default invoice note saved.", "Settings Saved");
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not save default invoice note.",
-      });
+      toast.error(
+        err.message || "Could not save default invoice note.",
+        "Save Failed"
+      );
     } finally {
       setSavingNote(false);
     }
@@ -846,7 +846,6 @@ export default function SuperAdmin() {
   // --- 1-ON-1 TUTOR ASSIGNMENT ---
   async function handleAssignTutor(plan, tutorId, studentLabel) {
     setUpdatingPlanKey(`tutor:${plan.id}`);
-    setFeedback({ type: "", text: "" });
 
     try {
       const nextTutorId = tutorId || null;
@@ -871,15 +870,14 @@ export default function SuperAdmin() {
           "Tutor"
         : "Unassigned";
 
-      setFeedback({
-        type: "success",
-        text: `Assigned ${studentLabel}'s ${plan.subject_name} to ${tutorName}.`,
-      });
+      toast.success(
+        nextTutorId
+          ? `${studentLabel}'s ${plan.subject_name} assigned to ${tutorName}.`
+          : `Unassigned tutor from ${studentLabel}'s ${plan.subject_name}.`,
+        nextTutorId ? "Tutor Assigned" : "Tutor Unassigned"
+      );
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not assign tutor.",
-      });
+      toast.error(err.message || "Could not assign tutor.", "Assignment Failed");
     } finally {
       setUpdatingPlanKey(null);
     }
@@ -888,7 +886,6 @@ export default function SuperAdmin() {
   async function handleAssignAllSubjectsToTutor(group, tutorId) {
     if (!tutorId) return;
     setUpdatingPlanKey(`groupTutor:${group.student_id}`);
-    setFeedback({ type: "", text: "" });
 
     try {
       const planIds = group.plans.map((p) => p.id);
@@ -912,15 +909,15 @@ export default function SuperAdmin() {
         profilesById[tutorId]?.email ||
         "Tutor";
 
-      setFeedback({
-        type: "success",
-        text: `Assigned all of ${group.studentName}'s 1-on-1 subjects to ${tutorName}.`,
-      });
+      toast.success(
+        `All of ${group.studentName}'s 1-on-1 subjects assigned to ${tutorName}.`,
+        "Tutor Assigned"
+      );
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not assign tutor to all subjects.",
-      });
+      toast.error(
+        err.message || "Could not assign tutor to all subjects.",
+        "Assignment Failed"
+      );
     } finally {
       setUpdatingPlanKey(null);
     }
@@ -1014,7 +1011,6 @@ export default function SuperAdmin() {
     if (!invoiceDraft) return;
 
     setSendingInvoice(true);
-    setFeedback({ type: "", text: "" });
 
     try {
       const finalAmount = Math.max(
@@ -1065,21 +1061,23 @@ export default function SuperAdmin() {
       }
 
       const mailResult = await triggerInvoiceEmail(createdInvoice.id);
+      const recipientName = invoiceDraft.studentName;
 
       setInvoiceDraft(null);
       await loadAdminData();
 
-      setFeedback({
-        type: "success",
-        text: mailResult.emailSent
-          ? `Approved schedule & emailed Invoice ${invoiceNumber} (${formatNaira(finalAmount)}) to ${invoiceDraft.studentName}.`
-          : `Approved schedule & pushed Invoice ${invoiceNumber} (${formatNaira(finalAmount)}) to ${invoiceDraft.studentName}'s dashboard.${mailResult.reason ? ` (Email note: ${mailResult.reason})` : ""}`,
-      });
+      toast.success(
+        mailResult.emailSent
+          ? `Approved schedule & emailed Invoice ${invoiceNumber} (${formatNaira(finalAmount)}) to ${recipientName}.`
+          : `Approved schedule & pushed Invoice ${invoiceNumber} (${formatNaira(finalAmount)}) to ${recipientName}'s dashboard.${mailResult.reason ? ` (${mailResult.reason})` : ""}`,
+        "Invoice Issued",
+        5000
+      );
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not create and send invoice.",
-      });
+      toast.error(
+        err.message || "Could not create and send invoice.",
+        "Invoice Failed"
+      );
     } finally {
       setSendingInvoice(false);
     }
@@ -1087,7 +1085,6 @@ export default function SuperAdmin() {
 
   async function handleManualMarkPaid(inv) {
     setUpdatingInvoiceId(inv.id);
-    setFeedback({ type: "", text: "" });
 
     try {
       const nowIso = new Date().toISOString();
@@ -1134,23 +1131,31 @@ export default function SuperAdmin() {
       }
 
       await loadAdminData();
-      setFeedback({
-        type: "success",
-        text: `Marked ${inv.invoice_number} as PAID (${receiptNumber}) and activated ${inv.student_name || "student"}'s enrollment.`,
-      });
+      toast.success(
+        `Marked ${inv.invoice_number} as PAID (${receiptNumber}) and activated ${inv.student_name || "student"}'s enrollment.`,
+        "Payment Confirmed",
+        5000
+      );
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not mark invoice as paid.",
-      });
+      toast.error(
+        err.message || "Could not mark invoice as paid.",
+        "Update Failed"
+      );
     } finally {
       setUpdatingInvoiceId(null);
     }
   }
 
   async function handleCancelInvoice(inv) {
+    const confirmed = await confirm({
+      title: `Cancel Invoice ${inv.invoice_number}?`,
+      message: `Cancel this unpaid invoice of ${formatNaira(inv.amount_ngn)} for ${inv.student_name || "this student"}? They will no longer be able to pay it.`,
+      confirmText: "Cancel Invoice",
+      tone: "danger",
+    });
+    if (!confirmed) return;
+
     setUpdatingInvoiceId(inv.id);
-    setFeedback({ type: "", text: "" });
 
     try {
       const { error } = await supabase
@@ -1160,15 +1165,9 @@ export default function SuperAdmin() {
       if (error) throw error;
 
       await loadAdminData();
-      setFeedback({
-        type: "success",
-        text: `Cancelled invoice ${inv.invoice_number}.`,
-      });
+      toast.success(`Cancelled invoice ${inv.invoice_number}.`, "Cancelled");
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not cancel invoice.",
-      });
+      toast.error(err.message || "Could not cancel invoice.", "Cancel Failed");
     } finally {
       setUpdatingInvoiceId(null);
     }
@@ -1176,27 +1175,25 @@ export default function SuperAdmin() {
 
   async function handleResendInvoiceEmail(inv) {
     setUpdatingInvoiceId(inv.id);
-    setFeedback({ type: "", text: "" });
 
     const res = await triggerInvoiceEmail(inv.id);
     setUpdatingInvoiceId(null);
 
     if (res.emailSent) {
-      setFeedback({
-        type: "success",
-        text: `Resent Invoice ${inv.invoice_number} to ${inv.student_email}.`,
-      });
+      toast.success(
+        `Resent Invoice ${inv.invoice_number} to ${inv.student_email}.`,
+        "Email Sent"
+      );
     } else {
-      setFeedback({
-        type: "error",
-        text: res.reason || "Could not resend invoice email.",
-      });
+      toast.error(
+        res.reason || "Could not resend invoice email.",
+        "Email Failed"
+      );
     }
   }
 
   async function handlePlanStatusChange(plan, nextStatus, studentLabel) {
     setUpdatingPlanKey(plan.id);
-    setFeedback({ type: "", text: "" });
 
     try {
       const { error } = await supabase
@@ -1208,15 +1205,15 @@ export default function SuperAdmin() {
       setStudyPlans((prev) =>
         prev.map((p) => (p.id === plan.id ? { ...p, status: nextStatus } : p))
       );
-      setFeedback({
-        type: "success",
-        text: `Updated ${studentLabel}'s ${plan.subject_name} schedule to ${nextStatus}.`,
-      });
+      toast.success(
+        `${studentLabel}'s ${plan.subject_name} schedule marked as ${nextStatus}.`,
+        "Status Updated"
+      );
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not update schedule status.",
-      });
+      toast.error(
+        err.message || "Could not update schedule status.",
+        "Update Failed"
+      );
     } finally {
       setUpdatingPlanKey(null);
     }
@@ -1224,23 +1221,22 @@ export default function SuperAdmin() {
 
   async function handleRoleChange(targetUser, nextRole) {
     if (targetUser.id === user?.id) {
-      setFeedback({
-        type: "error",
-        text: "You cannot change your own role from this panel.",
-      });
+      toast.warning(
+        "You cannot change your own role from this panel.",
+        "Action Blocked"
+      );
       return;
     }
 
     if (nextRole === "super_admin" && !isSuperAdmin) {
-      setFeedback({
-        type: "error",
-        text: "Only a Super Admin can assign the Super Admin role.",
-      });
+      toast.warning(
+        "Only a Super Admin can assign the Super Admin role.",
+        "Permission Required"
+      );
       return;
     }
 
     setUpdatingId(targetUser.id);
-    setFeedback({ type: "", text: "" });
 
     try {
       const { error } = await supabase
@@ -1252,17 +1248,16 @@ export default function SuperAdmin() {
       setUsers((prev) =>
         prev.map((u) => (u.id === targetUser.id ? { ...u, role: nextRole } : u))
       );
-      setFeedback({
-        type: "success",
-        text: `Updated ${targetUser.full_name || targetUser.email || "user"} to ${nextRole.replace("_", " ")}.`,
-      });
+      toast.success(
+        `Updated ${targetUser.full_name || targetUser.email || "user"} to ${nextRole.replace("_", " ")}.`,
+        "Role Updated"
+      );
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text:
-          err.message ||
+      toast.error(
+        err.message ||
           "Failed to update role. Check Supabase RLS policies on profiles.",
-      });
+        "Update Failed"
+      );
     } finally {
       setUpdatingId(null);
     }
@@ -1486,32 +1481,6 @@ export default function SuperAdmin() {
 
         {/* MAIN WORKSPACE CONTENT */}
         <main className="flex-1 min-w-0 w-full space-y-6">
-          {feedback.text && (
-            <div
-              className={`p-4 rounded-2xl border text-sm flex items-center justify-between gap-3 ${
-                feedback.type === "error"
-                  ? "bg-rose-50 border-rose-200 text-rose-800"
-                  : "bg-emerald-50 border-emerald-200 text-emerald-800"
-              }`}
-            >
-              <div className="flex items-center gap-2.5">
-                {feedback.type === "error" ? (
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                ) : (
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                )}
-                <span>{feedback.text}</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setFeedback({ type: "", text: "" })}
-                className="opacity-60 hover:opacity-100"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-          )}
-
           {/* ================= 1. OVERVIEW SECTION ================= */}
           {activeSection === "overview" && (
             <div className="space-y-6">
@@ -1989,7 +1958,7 @@ export default function SuperAdmin() {
               loading={loading}
               error={classesError}
               onRefresh={loadAdminData}
-              onFeedback={setFeedback}
+              onFeedback={handleChildFeedback}
             />
           )}
 

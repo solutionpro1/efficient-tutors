@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   BookOpen,
   Video,
@@ -19,9 +19,11 @@ import {
   Users,
   Search,
   Layers,
+  Radio,
   X,
 } from "lucide-react";
 import { useAuth } from "../../lib/AuthContext";
+import { useToast } from "../../lib/ToastContext";
 import { supabase } from "../../lib/supabase";
 import { SITE } from "../../data/siteContent";
 import StudyPlanSetup from "./StudyPlanSetup";
@@ -60,14 +62,15 @@ function formatDurationLabel(mins = 60) {
   return `${m} mins`;
 }
 
-function formatSlotDuration(startTime = "", endTime = "", fallbackMins = 60) {
+function getSlotDurationMinutes(startTime = "", endTime = "", fallbackMins = 60) {
   if (startTime && endTime) {
     const [sh, sm] = startTime.slice(0, 5).split(":").map(Number);
     const [eh, em] = endTime.slice(0, 5).split(":").map(Number);
     const diff = eh * 60 + em - (sh * 60 + sm);
-    if (diff > 0) return formatDurationLabel(diff);
+    if (diff >= 15 && diff <= 240) return diff;
   }
-  return formatDurationLabel(fallbackMins);
+  const fb = Number(fallbackMins) || 60;
+  return Math.min(240, Math.max(15, fb));
 }
 
 function formatLevelBadge(level, examFocus, track) {
@@ -78,6 +81,29 @@ function formatLevelBadge(level, examFocus, track) {
   if (track === "international") return "International Track";
   if (track === "nigerian") return "Nigerian Track";
   return "";
+}
+
+function formatRelativeStart(isoStr = "") {
+  if (!isoStr) return "";
+  const target = new Date(isoStr);
+  const diffMins = Math.round((target.getTime() - Date.now()) / 60000);
+
+  if (diffMins <= 0) return "Starting now";
+  if (diffMins < 60) {
+    return `Starts in ${diffMins} ${diffMins === 1 ? "min" : "mins"}`;
+  }
+  if (diffMins < 24 * 60) {
+    const hrs = Math.floor(diffMins / 60);
+    const mins = diffMins % 60;
+    return mins > 0 ? `Starts in ${hrs}h ${mins}m` : `Starts in ${hrs}h`;
+  }
+  return target.toLocaleString([], {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 const PLAN_BADGES = {
@@ -124,6 +150,8 @@ const GROUP_STATUS_BADGES = {
 
 export default function Dashboard() {
   const { user, profile, loading: authLoading = false } = useAuth();
+  const { toast } = useToast();
+  const navigate = useNavigate();
 
   // Student multi-track state
   const [stats, setStats] = useState({ attempts: 0, bestScore: null });
@@ -134,6 +162,9 @@ export default function Dashboard() {
   const [skipSetup, setSkipSetup] = useState(false);
   const [inlineOneOnOne, setInlineOneOnOne] = useState(false);
 
+  // Scoped live & upcoming sessions (for both Students and Tutors/Admins)
+  const [liveSessions, setLiveSessions] = useState([]);
+
   // Tutor / Admin active teaching state
   const [activeTeachingPlans, setActiveTeachingPlans] = useState([]);
   const [assignedGroupClasses, setAssignedGroupClasses] = useState([]);
@@ -142,6 +173,7 @@ export default function Dashboard() {
   const [tutorTrackFilter, setTutorTrackFilter] = useState("all"); // all | one_on_one | program | general_class
   const [tutorSearch, setTutorSearch] = useState("");
   const [rosterModalClass, setRosterModalClass] = useState(null);
+  const [launchingSlotId, setLaunchingSlotId] = useState(null);
 
   const [dataLoaded, setDataLoaded] = useState(false);
 
@@ -154,6 +186,8 @@ export default function Dashboard() {
     profile?.full_name?.split(" ")[0] ||
     user?.email?.split("@")[0] ||
     "Scholar";
+  const displayName =
+    profile?.full_name || user?.email?.split("@")[0] || "Instructor";
 
   const loadDashboardData = useCallback(async () => {
     if (authLoading) return;
@@ -168,6 +202,7 @@ export default function Dashboard() {
         { data: planRows, error: planErr },
         { data: groupEnrollRows, error: groupErr },
         { data: invRows, error: invErr },
+        { data: liveRows, error: liveErr },
       ] = await Promise.all([
         supabase
           .from("quiz_attempts")
@@ -191,6 +226,11 @@ export default function Dashboard() {
           .select("*")
           .eq("student_id", user.id)
           .order("created_at", { ascending: false }),
+        supabase
+          .from("live_sessions")
+          .select("*")
+          .in("status", ["live", "scheduled"])
+          .order("scheduled_at", { ascending: true }),
       ]);
 
       const attemptsList = attemptRows || [];
@@ -207,12 +247,14 @@ export default function Dashboard() {
       if (!planErr) setStudyPlans(planRows || []);
       if (!groupErr) setGroupEnrollments(groupEnrollRows || []);
       if (!invErr) setInvoices(invRows || []);
+      if (!liveErr) setLiveSessions(liveRows || []);
     } else if (isTutor) {
       // Strictly scoped to this tutor's assigned 1-on-1 plans & assigned group classes
       const [
         { data: assignedPlans, error: planErr },
         { data: tutorLinks, error: linkErr },
         { data: activeEnrollRows, error: enrollErr },
+        { data: liveRows, error: liveErr },
       ] = await Promise.all([
         supabase
           .from("student_course_plans")
@@ -231,6 +273,11 @@ export default function Dashboard() {
           .select("*")
           .eq("status", "active")
           .order("enrolled_at", { ascending: false }),
+        supabase
+          .from("live_sessions")
+          .select("*")
+          .in("status", ["live", "scheduled"])
+          .order("scheduled_at", { ascending: true }),
       ]);
 
       if (!planErr) setActiveTeachingPlans(assignedPlans || []);
@@ -241,12 +288,14 @@ export default function Dashboard() {
         setAssignedGroupClasses(classesList);
       }
       if (!enrollErr) setGroupRosters(activeEnrollRows || []);
+      if (!liveErr) setLiveSessions(liveRows || []);
     } else {
       // Admin / Super Admin overview across all active 1-on-1 and active group classes
       const [
         { data: activePlans, error: planErr },
         { data: activeClasses, error: classErr },
         { data: activeEnrollRows, error: enrollErr },
+        { data: liveRows, error: liveErr },
       ] = await Promise.all([
         supabase
           .from("student_course_plans")
@@ -265,11 +314,17 @@ export default function Dashboard() {
           .select("*")
           .eq("status", "active")
           .order("enrolled_at", { ascending: false }),
+        supabase
+          .from("live_sessions")
+          .select("*")
+          .in("status", ["live", "scheduled"])
+          .order("scheduled_at", { ascending: true }),
       ]);
 
       if (!planErr) setActiveTeachingPlans(activePlans || []);
       if (!classErr) setAssignedGroupClasses(activeClasses || []);
       if (!enrollErr) setGroupRosters(activeEnrollRows || []);
+      if (!liveErr) setLiveSessions(liveRows || []);
     }
 
     setDataLoaded(true);
@@ -278,6 +333,43 @@ export default function Dashboard() {
   useEffect(() => {
     loadDashboardData();
   }, [loadDashboardData]);
+
+  // Active live rooms mapped by plan_id / group_class_id for instant rejoin detection
+  const activeLiveByPlanId = useMemo(() => {
+    const map = {};
+    liveSessions.forEach((s) => {
+      if (s.status === "live" && s.plan_id) {
+        map[s.plan_id] = s;
+      }
+    });
+    return map;
+  }, [liveSessions]);
+
+  const activeLiveByClassId = useMemo(() => {
+    const map = {};
+    liveSessions.forEach((s) => {
+      if (s.status === "live" && s.group_class_id) {
+        map[s.group_class_id] = s;
+      }
+    });
+    return map;
+  }, [liveSessions]);
+
+  // Live Now & Up Next sessions for banners
+  const liveNowSessions = useMemo(() => {
+    return liveSessions.filter((s) => s.status === "live");
+  }, [liveSessions]);
+
+  const nextScheduledSession = useMemo(() => {
+    const cutoff = Date.now() - 2 * 60 * 60 * 1000; // keep sessions started within last 2h
+    return (
+      liveSessions.find(
+        (s) =>
+          s.status === "scheduled" &&
+          new Date(s.scheduled_at).getTime() >= cutoff
+      ) || null
+    );
+  }, [liveSessions]);
 
   // Group active enrollments by class_id for Tutor/Admin rosters
   const rosterByClassId = useMemo(() => {
@@ -301,6 +393,11 @@ export default function Dashboard() {
         plan.curriculum_track
       );
       (plan.course_appointments || []).forEach((appt) => {
+        const durMins = getSlotDurationMinutes(
+          appt.start_time,
+          appt.end_time,
+          plan.duration_minutes || 60
+        );
         rows.push({
           id: `1on1-${appt.id}`,
           trackType: "one_on_one",
@@ -312,13 +409,12 @@ export default function Dashboard() {
           appointmentDate: appt.appointment_date,
           startTime: appt.start_time,
           endTime: appt.end_time,
-          durationLabel: formatSlotDuration(
-            appt.start_time,
-            appt.end_time,
-            plan.duration_minutes || 60
-          ),
+          durationMinutes: durMins,
+          durationLabel: formatDurationLabel(durMins),
+          plan,
           groupClass: null,
           studentCount: 1,
+          existingLive: activeLiveByPlanId[plan.id] || null,
         });
       });
     });
@@ -329,9 +425,15 @@ export default function Dashboard() {
       slots.forEach((slot, idx) => {
         const freq =
           slot.frequency_type || (slot.appointment_date ? "monthly" : "weekly");
+        const durMins = getSlotDurationMinutes(
+          slot.start_time,
+          slot.end_time,
+          60
+        );
         rows.push({
           id: `group-${cls.id}-${idx}`,
-          trackType: cls.class_type === "general_class" ? "general_class" : "program",
+          trackType:
+            cls.class_type === "general_class" ? "general_class" : "program",
           title: cls.title,
           subtitle: `${enrolledStudents.length} active ${
             enrolledStudents.length === 1 ? "student" : "students"
@@ -342,9 +444,12 @@ export default function Dashboard() {
           appointmentDate: slot.appointment_date,
           startTime: slot.start_time,
           endTime: slot.end_time,
-          durationLabel: formatSlotDuration(slot.start_time, slot.end_time, 60),
+          durationMinutes: durMins,
+          durationLabel: formatDurationLabel(durMins),
+          plan: null,
           groupClass: cls,
           studentCount: enrolledStudents.length,
+          existingLive: activeLiveByClassId[cls.id] || null,
         });
       });
     });
@@ -352,7 +457,13 @@ export default function Dashboard() {
     return rows.sort((a, b) =>
       String(a.startTime || "").localeCompare(String(b.startTime || ""))
     );
-  }, [activeTeachingPlans, assignedGroupClasses, rosterByClassId]);
+  }, [
+    activeTeachingPlans,
+    assignedGroupClasses,
+    rosterByClassId,
+    activeLiveByPlanId,
+    activeLiveByClassId,
+  ]);
 
   const filteredTeachingSessions = useMemo(() => {
     const term = tutorSearch.trim().toLowerCase();
@@ -385,6 +496,98 @@ export default function Dashboard() {
       slots: teachingSessions.length,
     };
   }, [activeTeachingPlans, assignedGroupClasses, teachingSessions]);
+
+  // 1-Click Live Classroom Launcher for Tutors & Admins
+  async function handleOneClickStartLive(slot) {
+    if (slot.existingLive) {
+      toast.info(
+        `Rejoining active classroom "${slot.existingLive.title}".`,
+        "Opening Room"
+      );
+      navigate(`/dashboard/live?join=${slot.existingLive.id}`);
+      return;
+    }
+
+    setLaunchingSlotId(slot.id);
+    try {
+      const slug = `EfficientTutors-${Date.now()}-${Math.random()
+        .toString(36)
+        .slice(2, 7)}`;
+      const nowIso = new Date().toISOString();
+
+      let payload;
+      if (slot.trackType === "one_on_one" && slot.plan) {
+        payload = {
+          tutor_id: user.id,
+          tutor_name: displayName,
+          session_type: "one_on_one",
+          plan_id: slot.plan.id,
+          student_id: slot.plan.student_id,
+          student_name: slot.plan.student_name || "Student",
+          subject_name: slot.plan.subject_name,
+          class_title: `${slot.plan.subject_name} (1-on-1)`,
+          group_class_id: null,
+          title: `${slot.plan.subject_name} — ${slot.plan.student_name || "1-on-1 Session"}`,
+          room_name: slug,
+          scheduled_at: nowIso,
+          duration_minutes: slot.durationMinutes || 60,
+          status: "live",
+        };
+      } else if (slot.groupClass) {
+        const defaultSubject =
+          slot.groupClass.subject_mode === "fixed"
+            ? slot.groupClass.fixed_subjects?.[0] || null
+            : slot.groupClass.required_subjects?.[0] || null;
+        const dayTag =
+          slot.frequencyType === "weekly" && slot.dayOfWeek
+            ? `${slot.dayOfWeek} Live Session`
+            : "Live Session";
+
+        payload = {
+          tutor_id: user.id,
+          tutor_name: displayName,
+          session_type:
+            slot.groupClass.class_type === "general_class"
+              ? "general_class"
+              : "program",
+          group_class_id: slot.groupClass.id,
+          class_title: slot.groupClass.title,
+          subject_name: defaultSubject,
+          plan_id: null,
+          student_id: null,
+          student_name: null,
+          title: `${slot.groupClass.title} — ${dayTag}`,
+          room_name: slug,
+          scheduled_at: nowIso,
+          duration_minutes: slot.durationMinutes || 60,
+          status: "live",
+        };
+      } else {
+        throw new Error("Could not resolve class details for this slot.");
+      }
+
+      const { data: created, error: insErr } = await supabase
+        .from("live_sessions")
+        .insert([payload])
+        .select("*")
+        .single();
+
+      if (insErr) throw insErr;
+
+      toast.success(
+        `"${created.title}" is now LIVE! Opening classroom...`,
+        "Classroom Live"
+      );
+      navigate(`/dashboard/live?join=${created.id}`);
+    } catch (err) {
+      toast.error(
+        err.message || "Could not launch live classroom.",
+        "Launch Failed"
+      );
+    } finally {
+      setLaunchingSlotId(null);
+    }
+  }
 
   if (authLoading || !dataLoaded) {
     return (
@@ -543,7 +746,7 @@ export default function Dashboard() {
       {
         title: "Live Classrooms",
         description:
-          "Launch or join scheduled 1-on-1 or group video classes right inside the browser.",
+          "Launch or join scheduled 1-on-1 or group video classes and log attendance right inside the browser.",
         icon: Video,
         to: "/dashboard/live",
         cta: "Open Live Classes",
@@ -559,7 +762,7 @@ export default function Dashboard() {
       {
         title: "CBT Mock Quizzes",
         description:
-          "Review timed WAEC, JAMB, IGCSE, and SAT practice assessments.",
+          "Create CSV-powered mock exams and review WAEC, JAMB, IGCSE, and SAT assessments.",
         icon: ClipboardCheck,
         to: "/dashboard/quizzes",
         cta: "Open CBT Center",
@@ -569,6 +772,8 @@ export default function Dashboard() {
     const activeRosterList = rosterModalClass
       ? rosterByClassId[rosterModalClass.id] || []
       : [];
+
+    const ongoingStaffLive = liveNowSessions[0] || null;
 
     return (
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
@@ -592,8 +797,8 @@ export default function Dashboard() {
             </h1>
             <p className="text-xs sm:text-sm text-cream/75 max-w-xl">
               {isAdmin
-                ? "Jump into your Admin Control Center to manage subjects, programs, tutor assignments, and invoices—or launch a classroom below."
-                : "View your assigned 1-on-1 students and assigned Programs / General Classes, check rosters, and start live sessions."}
+                ? "Jump into your Admin Control Center to manage subjects, programs, tutor assignments, and invoices—or launch any classroom below in one tap."
+                : "Launch any assigned 1-on-1 or group live classroom in one tap, check class rosters, and manage your timetable below."}
             </p>
           </div>
 
@@ -610,10 +815,38 @@ export default function Dashboard() {
               to="/dashboard/live"
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 text-cream text-xs sm:text-sm font-bold hover:bg-white/20 transition-colors"
             >
-              <Video className="w-4 h-4 text-gold" /> Start Live Class
+              <Video className="w-4 h-4 text-gold" /> Live Classrooms
             </Link>
           </div>
         </section>
+
+        {/* Active Live Room Alert for Staff */}
+        {ongoingStaffLive && (
+          <section className="rounded-2xl bg-emerald-50 border border-emerald-300 px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+            <div className="flex items-center gap-3 min-w-0">
+              <span className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+                <Radio className="w-4 h-4 animate-pulse" />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[11px] uppercase tracking-wider font-extrabold text-emerald-800">
+                  Classroom Currently Live
+                  {liveNowSessions.length > 1
+                    ? ` (+${liveNowSessions.length - 1} more)`
+                    : ""}
+                </p>
+                <p className="text-sm font-bold text-navy truncate">
+                  {ongoingStaffLive.title}
+                </p>
+              </div>
+            </div>
+            <Link
+              to={`/dashboard/live?join=${ongoingStaffLive.id}`}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs sm:text-sm font-bold shrink-0 transition-colors"
+            >
+              <Video className="w-4 h-4" /> Rejoin Classroom
+            </Link>
+          </section>
+        )}
 
         {/* Teaching KPIs */}
         <section className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -632,7 +865,9 @@ export default function Dashboard() {
           <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
             <div>
               <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
-                {isTutor ? "Assigned Programs & Classes" : "Active Programs & Classes"}
+                {isTutor
+                  ? "Assigned Programs & Classes"
+                  : "Active Programs & Classes"}
               </p>
               <p className="text-2xl font-bold text-navy mt-1">
                 {tutorMetrics.groupClasses}
@@ -683,7 +918,7 @@ export default function Dashboard() {
           })}
         </section>
 
-        {/* Unified Active Teaching Schedule (Assigned 1-on-1 + Assigned Group Classes) */}
+        {/* Unified Active Teaching Schedule with 1-Click Live Launch */}
         <section className="bg-white rounded-3xl border border-navy/10 shadow-sm p-6 sm:p-7 space-y-5">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
@@ -694,9 +929,8 @@ export default function Dashboard() {
                 1-on-1 Appointments, Programs &amp; General Classes
               </h2>
               <p className="text-xs sm:text-sm text-ink/70">
-                {isTutor
-                  ? "Only students and group classes explicitly assigned to you appear here."
-                  : "Merged schedule of active paid 1-on-1 appointments and open group classes."}
+                Tap <strong>Start Live Class</strong> on any card below to spin
+                up its scoped classroom immediately.
               </p>
             </div>
 
@@ -775,10 +1009,17 @@ export default function Dashboard() {
                       }
                     : { label: "1-on-1", cls: "bg-gold/25 text-navy" };
 
+                const isLaunching = launchingSlotId === session.id;
+                const hasLiveNow = Boolean(session.existingLive);
+
                 return (
                   <div
                     key={session.id}
-                    className="p-4 rounded-2xl bg-cream/60 border border-navy/10 space-y-2.5 flex flex-col justify-between"
+                    className={`p-4 rounded-2xl border space-y-3 flex flex-col justify-between transition-all ${
+                      hasLiveNow
+                        ? "bg-emerald-50/50 border-emerald-300"
+                        : "bg-cream/60 border-navy/10"
+                    }`}
                   >
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between gap-2">
@@ -809,27 +1050,56 @@ export default function Dashboard() {
                       )}
                     </div>
 
-                    <div className="pt-2 border-t border-navy/10 flex items-center justify-between text-xs text-ink/70 gap-2">
-                      <span className="inline-flex items-center gap-1 font-semibold text-navy">
-                        <Calendar className="w-3.5 h-3.5 text-gold" />
-                        {session.frequencyType === "weekly"
-                          ? `Every ${session.dayOfWeek}`
-                          : session.appointmentDate}
-                      </span>
-
-                      {session.groupClass ? (
-                        <button
-                          type="button"
-                          onClick={() => setRosterModalClass(session.groupClass)}
-                          className="text-[11px] font-bold text-gold hover:underline"
-                        >
-                          Roster ({session.studentCount}) →
-                        </button>
-                      ) : (
-                        <span className="text-[11px] font-semibold">
-                          {session.durationLabel}
+                    <div className="space-y-2.5 pt-2 border-t border-navy/10">
+                      <div className="flex items-center justify-between text-xs text-ink/70 gap-2">
+                        <span className="inline-flex items-center gap-1 font-semibold text-navy">
+                          <Calendar className="w-3.5 h-3.5 text-gold" />
+                          {session.frequencyType === "weekly"
+                            ? `Every ${session.dayOfWeek}`
+                            : session.appointmentDate}
                         </span>
-                      )}
+
+                        {session.groupClass ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRosterModalClass(session.groupClass)
+                            }
+                            className="text-[11px] font-bold text-gold hover:underline"
+                          >
+                            Roster ({session.studentCount}) →
+                          </button>
+                        ) : (
+                          <span className="text-[11px] font-semibold">
+                            {session.durationLabel}
+                          </span>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={Boolean(launchingSlotId)}
+                        onClick={() => handleOneClickStartLive(session)}
+                        className={`w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-bold transition-colors disabled:opacity-50 ${
+                          hasLiveNow
+                            ? "bg-emerald-700 hover:bg-emerald-800 text-white"
+                            : "bg-navy hover:bg-navy-light text-cream"
+                        }`}
+                      >
+                        {hasLiveNow ? (
+                          <>
+                            <Radio className="w-3.5 h-3.5 animate-pulse" />
+                            Rejoin Active Room
+                          </>
+                        ) : (
+                          <>
+                            <Video className="w-3.5 h-3.5 text-gold" />
+                            {isLaunching
+                              ? "Launching Room..."
+                              : "Start Live Class Now"}
+                          </>
+                        )}
+                      </button>
                     </div>
                   </div>
                 );
@@ -923,6 +1193,9 @@ export default function Dashboard() {
   const hasActiveGroup = activeGroupEnrollments.length > 0;
   const isPortalUnlocked = hasPaidInvoice || hasActiveOneOnOne || hasActiveGroup;
 
+  const activeLiveForStudent = liveNowSessions[0] || null;
+  const upNextSession = !activeLiveForStudent ? nextScheduledSession : null;
+
   const studentLevelBadge = formatLevelBadge(
     studyPlans[0]?.class_level ||
       groupEnrollments[0]?.class_level ||
@@ -956,9 +1229,22 @@ export default function Dashboard() {
       description:
         "Join your scheduled 1-on-1 or group classroom directly in your browser.",
       icon: Video,
-      to: isPortalUnlocked ? "/dashboard/live" : lockedDestination,
-      cta: isPortalUnlocked ? "Enter Live Class" : "Unlock Portal",
-      badge: isPortalUnlocked ? "Ready" : "Locked",
+      to: isPortalUnlocked
+        ? activeLiveForStudent
+          ? `/dashboard/live?join=${activeLiveForStudent.id}`
+          : "/dashboard/live"
+        : lockedDestination,
+      cta: isPortalUnlocked
+        ? activeLiveForStudent
+          ? "Join Live Now"
+          : "Enter Live Class"
+        : "Unlock Portal",
+      badge: isPortalUnlocked
+        ? activeLiveForStudent
+          ? "Live Now"
+          : "Ready"
+        : "Locked",
+      highlight: Boolean(isPortalUnlocked && activeLiveForStudent),
       locked: !isPortalUnlocked,
     },
     {
@@ -1049,6 +1335,87 @@ export default function Dashboard() {
           </Link>
         </div>
       </section>
+
+      {/* LIVE NOW / UP NEXT STUDENT CLASSROOM BANNER */}
+      {isPortalUnlocked && activeLiveForStudent && (
+        <section className="rounded-3xl bg-emerald-600 text-white p-5 sm:p-6 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-white/15 flex items-center justify-center shrink-0">
+              <Radio className="w-6 h-6 text-white animate-pulse" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full bg-white text-emerald-800 text-[10px] font-extrabold uppercase tracking-wider">
+                  Live Right Now
+                </span>
+                {activeLiveForStudent.subject_name && (
+                  <span className="text-xs text-emerald-100 font-semibold">
+                    {activeLiveForStudent.subject_name}
+                  </span>
+                )}
+              </div>
+              <h2 className="text-lg sm:text-xl font-bold text-white mt-1 truncate">
+                {activeLiveForStudent.title}
+              </h2>
+              <p className="text-xs text-emerald-100">
+                {activeLiveForStudent.class_title || "Live Classroom"}
+                {activeLiveForStudent.tutor_name
+                  ? ` • Tutor: ${activeLiveForStudent.tutor_name}`
+                  : ""}
+              </p>
+            </div>
+          </div>
+
+          <Link
+            to={`/dashboard/live?join=${activeLiveForStudent.id}`}
+            className="inline-flex items-center justify-center gap-2 px-6 py-3 rounded-xl bg-white text-emerald-900 font-extrabold text-sm hover:bg-emerald-50 transition-colors shrink-0 shadow-sm"
+          >
+            <Video className="w-4 h-4 text-emerald-700" /> Join Classroom Now
+          </Link>
+        </section>
+      )}
+
+      {isPortalUnlocked && upNextSession && (
+        <section className="rounded-3xl bg-white border-2 border-gold/60 p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+            <div className="w-11 h-11 rounded-2xl bg-navy text-gold flex items-center justify-center shrink-0">
+              <Clock className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full bg-gold/25 text-navy text-[10px] font-extrabold uppercase tracking-wider">
+                  Up Next • {formatRelativeStart(upNextSession.scheduled_at)}
+                </span>
+                {upNextSession.subject_name && (
+                  <span className="text-xs text-gold font-bold">
+                    {upNextSession.subject_name}
+                  </span>
+                )}
+              </div>
+              <h2 className="text-base sm:text-lg font-bold text-navy mt-1 truncate">
+                {upNextSession.title}
+              </h2>
+              <p className="text-xs text-ink/70">
+                {upNextSession.class_title || "Scheduled Classroom"} •{" "}
+                {new Date(upNextSession.scheduled_at).toLocaleString([], {
+                  weekday: "short",
+                  month: "short",
+                  day: "numeric",
+                  hour: "numeric",
+                  minute: "2-digit",
+                })}
+              </p>
+            </div>
+          </div>
+
+          <Link
+            to={`/dashboard/live?join=${upNextSession.id}`}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light transition-colors shrink-0"
+          >
+            <Video className="w-4 h-4 text-gold" /> Open Classroom
+          </Link>
+        </section>
+      )}
 
       {/* Visual Enrollment Progress Tracker (When portal is still locked) */}
       {!isPortalUnlocked && (
@@ -1331,7 +1698,8 @@ export default function Dashboard() {
                       to="/dashboard/invoices"
                       className="inline-flex items-center justify-center gap-1.5 w-full py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light"
                     >
-                      Complete Payment <ArrowRight className="w-3.5 h-3.5 text-gold" />
+                      Complete Payment{" "}
+                      <ArrowRight className="w-3.5 h-3.5 text-gold" />
                     </Link>
                   )}
                 </div>

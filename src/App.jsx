@@ -1,6 +1,7 @@
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Analytics } from "@vercel/analytics/react";
 import { AuthProvider } from "./lib/AuthContext";
+import { ToastProvider } from "./lib/ToastContext";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
 import StudyAssistant from "./components/StudyAssistant";
@@ -29,109 +30,111 @@ import Chat from "./pages/dashboard/Chat";
 export default function App() {
   return (
     <AuthProvider>
-      <BrowserRouter>
-        <div className="min-h-screen flex flex-col">
-          <Navbar />
-          <main className="flex-1">
-            <Routes>
-              {/* Public Routes */}
-              <Route path="/" element={<Home />} />
-              <Route path="/about" element={<About />} />
-              <Route path="/services" element={<Services />} />
-              <Route path="/portfolio" element={<Portfolio />} />
-              <Route path="/pricing" element={<Pricing />} />
-              <Route path="/resources" element={<Resources />} />
-              <Route path="/contact" element={<Contact />} />
-              <Route path="/legal" element={<Legal />} />
-              <Route path="/login" element={<Login />} />
-              <Route path="/signup" element={<Signup />} />
-              <Route path="/reset-password" element={<ResetPassword />} />
+      <ToastProvider>
+        <BrowserRouter>
+          <div className="min-h-screen flex flex-col">
+            <Navbar />
+            <main className="flex-1">
+              <Routes>
+                {/* Public Routes */}
+                <Route path="/" element={<Home />} />
+                <Route path="/about" element={<About />} />
+                <Route path="/services" element={<Services />} />
+                <Route path="/portfolio" element={<Portfolio />} />
+                <Route path="/pricing" element={<Pricing />} />
+                <Route path="/resources" element={<Resources />} />
+                <Route path="/contact" element={<Contact />} />
+                <Route path="/legal" element={<Legal />} />
+                <Route path="/login" element={<Login />} />
+                <Route path="/signup" element={<Signup />} />
+                <Route path="/reset-password" element={<ResetPassword />} />
 
-              {/* Protected Portal Routes */}
-              <Route
-                path="/dashboard"
-                element={
-                  <ProtectedRoute>
-                    <Dashboard />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/dashboard/study-plan"
-                element={
-                  <ProtectedRoute>
-                    <StudyPlanSetup />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/dashboard/programs"
-                element={
-                  <ProtectedRoute>
-                    <Programs />
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/dashboard/invoices"
-                element={
-                  <ProtectedRoute>
-                    <Invoices />
-                  </ProtectedRoute>
-                }
-              />
+                {/* Protected Portal Routes */}
+                <Route
+                  path="/dashboard"
+                  element={
+                    <ProtectedRoute>
+                      <Dashboard />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/study-plan"
+                  element={
+                    <ProtectedRoute>
+                      <StudyPlanSetup />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/programs"
+                  element={
+                    <ProtectedRoute>
+                      <Programs />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/invoices"
+                  element={
+                    <ProtectedRoute>
+                      <Invoices />
+                    </ProtectedRoute>
+                  }
+                />
 
-              {/* Payment-Gated Learning Routes */}
-              <Route
-                path="/dashboard/quizzes"
-                element={
-                  <ProtectedRoute>
-                    <PaidRoute>
-                      <Quizzes />
-                    </PaidRoute>
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/dashboard/live"
-                element={
-                  <ProtectedRoute>
-                    <PaidRoute>
-                      <LiveClasses />
-                    </PaidRoute>
-                  </ProtectedRoute>
-                }
-              />
-              <Route
-                path="/dashboard/chat"
-                element={
-                  <ProtectedRoute>
-                    <PaidRoute>
-                      <Chat />
-                    </PaidRoute>
-                  </ProtectedRoute>
-                }
-              />
+                {/* Payment-Gated Learning Routes */}
+                <Route
+                  path="/dashboard/quizzes"
+                  element={
+                    <ProtectedRoute>
+                      <PaidRoute>
+                        <Quizzes />
+                      </PaidRoute>
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/live"
+                  element={
+                    <ProtectedRoute>
+                      <PaidRoute>
+                        <LiveClasses />
+                      </PaidRoute>
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/chat"
+                  element={
+                    <ProtectedRoute>
+                      <PaidRoute>
+                        <Chat />
+                      </PaidRoute>
+                    </ProtectedRoute>
+                  }
+                />
 
-              {/* Admin Route */}
-              <Route
-                path="/dashboard/admin"
-                element={
-                  <ProtectedRoute allowedRoles={["admin", "super_admin"]}>
-                    <SuperAdmin />
-                  </ProtectedRoute>
-                }
-              />
+                {/* Admin Route */}
+                <Route
+                  path="/dashboard/admin"
+                  element={
+                    <ProtectedRoute allowedRoles={["admin", "super_admin"]}>
+                      <SuperAdmin />
+                    </ProtectedRoute>
+                  }
+                />
 
-              {/* Fallback for unknown URLs */}
-              <Route path="*" element={<Navigate to="/" replace />} />
-            </Routes>
-          </main>
-          <Footer />
-          <StudyAssistant />
-          <Analytics />
-        </div>
-      </BrowserRouter>
+                {/* Fallback for unknown URLs */}
+                <Route path="*" element={<Navigate to="/" replace />} />
+              </Routes>
+            </main>
+            <Footer />
+            <StudyAssistant />
+            <Analytics />
+          </div>
+        </BrowserRouter>
+      </ToastProvider>
     </AuthProvider>
   );
 }

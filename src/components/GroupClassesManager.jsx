@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
+import { useToast } from "../lib/ToastContext";
 
 const DAYS_OF_WEEK = [
   "Monday",
@@ -139,8 +140,9 @@ export default function GroupClassesManager({
   loading = false,
   error = "",
   onRefresh,
-  onFeedback,
 }) {
+  const { toast, confirm } = useToast();
+
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState("all");
   const [modal, setModal] = useState(null);
@@ -321,7 +323,7 @@ export default function GroupClassesManager({
 
     const cleanTitle = modal.title.trim();
     if (!cleanTitle) {
-      onFeedback({ type: "error", text: "Class or Program title is required." });
+      toast.error("Class or Program title is required.", "Missing Field");
       return;
     }
 
@@ -360,8 +362,11 @@ export default function GroupClassesManager({
           )
         : [];
 
+    const wasEdit = Boolean(modal.id);
+    const kindLabel =
+      modal.class_type === "general_class" ? "General Class" : "Exam Program";
+
     setSaving(true);
-    onFeedback({ type: "", text: "" });
 
     try {
       const payload = {
@@ -430,17 +435,17 @@ export default function GroupClassesManager({
 
       setModal(null);
       await onRefresh();
-      onFeedback({
-        type: "success",
-        text: modal.id
-          ? `Updated "${cleanTitle}".`
-          : `Created "${cleanTitle}" (${isFree ? "Free" : formatNaira(payload.price_ngn)}). Students can now enroll immediately.`,
-      });
+      toast.success(
+        wasEdit
+          ? `Saved changes to "${cleanTitle}".`
+          : `Published "${cleanTitle}" (${isFree ? "Free" : formatNaira(payload.price_ngn)}). Students can enroll immediately.`,
+        wasEdit ? `${kindLabel} Updated` : `${kindLabel} Published`
+      );
     } catch (err) {
-      onFeedback({
-        type: "error",
-        text: err.message || "Could not save program or class.",
-      });
+      toast.error(
+        err.message || "Could not save program or class.",
+        "Save Failed"
+      );
     } finally {
       setSaving(false);
     }
@@ -448,7 +453,6 @@ export default function GroupClassesManager({
 
   async function handleToggleActive(cls) {
     setBusyId(cls.id);
-    onFeedback({ type: "", text: "" });
     try {
       const nextActive = !cls.is_active;
       const { error: err } = await supabase
@@ -457,30 +461,33 @@ export default function GroupClassesManager({
         .eq("id", cls.id);
       if (err) throw err;
       await onRefresh();
-      onFeedback({
-        type: "success",
-        text: nextActive
+      toast.success(
+        nextActive
           ? `"${cls.title}" is now open for student enrollment.`
           : `"${cls.title}" is now hidden from new enrollments.`,
-      });
+        nextActive ? "Enrollment Open" : "Class Hidden"
+      );
     } catch (err) {
-      onFeedback({
-        type: "error",
-        text: err.message || "Could not update class visibility.",
-      });
+      toast.error(
+        err.message || "Could not update class visibility.",
+        "Update Failed"
+      );
     } finally {
       setBusyId(null);
     }
   }
 
   async function handleDeleteClass(cls) {
-    const confirmed = window.confirm(
-      `Delete "${cls.title}" permanently? Existing student enrollments under it will also be removed. (Use Hide to preserve history.)`
-    );
+    const confirmed = await confirm({
+      title: `Delete "${cls.title}"?`,
+      message:
+        "This permanently removes the class and all student enrollments linked to it. Use Hide instead if you want to preserve enrollment history.",
+      confirmText: "Delete Class",
+      tone: "danger",
+    });
     if (!confirmed) return;
 
     setBusyId(cls.id);
-    onFeedback({ type: "", text: "" });
     try {
       const { error: err } = await supabase
         .from("group_classes")
@@ -488,12 +495,9 @@ export default function GroupClassesManager({
         .eq("id", cls.id);
       if (err) throw err;
       await onRefresh();
-      onFeedback({ type: "success", text: `Deleted "${cls.title}".` });
+      toast.success(`Deleted "${cls.title}".`, "Deleted");
     } catch (err) {
-      onFeedback({
-        type: "error",
-        text: err.message || "Could not delete class.",
-      });
+      toast.error(err.message || "Could not delete class.", "Delete Failed");
     } finally {
       setBusyId(null);
     }
@@ -508,15 +512,15 @@ export default function GroupClassesManager({
         .eq("id", enrollment.id);
       if (err) throw err;
       await onRefresh();
-      onFeedback({
-        type: "success",
-        text: `Updated ${enrollment.student_name || "student"}'s status to ${nextStatus.replace("_", " ")}.`,
-      });
+      toast.success(
+        `${enrollment.student_name || "Student"}'s status updated to ${nextStatus.replace("_", " ")}.`,
+        "Roster Updated"
+      );
     } catch (err) {
-      onFeedback({
-        type: "error",
-        text: err.message || "Could not update student enrollment.",
-      });
+      toast.error(
+        err.message || "Could not update student enrollment.",
+        "Update Failed"
+      );
     } finally {
       setUpdatingEnrollmentId(null);
     }

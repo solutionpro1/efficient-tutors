@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import {
   ArrowLeft,
   Video,
@@ -9,16 +9,20 @@ import {
   Radio,
   X,
   User,
+  Users,
   Layers,
   BookOpen,
   Search,
   Trash2,
   ExternalLink,
   CheckCircle2,
-  AlertCircle,
+  ClipboardList,
+  Check,
+  Pencil,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthContext";
+import { useToast } from "../../lib/ToastContext";
 
 const TRACK_BADGES = {
   one_on_one: {
@@ -36,6 +40,8 @@ const TRACK_BADGES = {
 };
 
 const DURATION_OPTIONS = [
+  { value: 30, label: "30 mins" },
+  { value: 45, label: "45 mins" },
   { value: 60, label: "1 hr" },
   { value: 90, label: "1 hr 30 mins" },
   { value: 120, label: "2 hrs" },
@@ -59,6 +65,8 @@ function getDefaultDateTimeLocal() {
 
 export default function LiveClasses() {
   const { user, profile, loading: authLoading } = useAuth();
+  const { toast, confirm } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const role = profile?.role || "student";
   const isAdmin = ["admin", "super_admin"].includes(role);
@@ -76,12 +84,15 @@ export default function LiveClasses() {
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState(null);
 
+  // End-Class 10-Second Attendance & Summary Modal state
+  const [endModal, setEndModal] = useState(null);
+  const [loadingRoster, setLoadingRoster] = useState(false);
+  const [savingEndLog, setSavingEndLog] = useState(false);
+
   // Lobby filters
   const [search, setSearch] = useState("");
   const [trackFilter, setTrackFilter] = useState("all"); // all | one_on_one | program | general_class
   const [statusFilter, setStatusFilter] = useState("upcoming"); // upcoming | ended | all
-
-  const [feedback, setFeedback] = useState({ type: "", text: "" });
 
   const [form, setForm] = useState({
     mode: "group", // group | one_on_one
@@ -163,7 +174,6 @@ export default function LiveClasses() {
         setGroupClasses(loadedClasses);
         setSubjectBank(loadedSubjects);
 
-        // Pick sensible default mode based on what this tutor/admin has assigned
         setForm((prev) => {
           const defaultMode =
             prev.mode === "one_on_one" && loadedPlans.length > 0
@@ -190,18 +200,30 @@ export default function LiveClasses() {
         });
       }
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not load live classrooms.",
-      });
+      toast.error(
+        err.message || "Could not load live classrooms.",
+        "Load Failed"
+      );
     } finally {
       setLoading(false);
     }
-  }, [user, authLoading, isStaff, isTutor]);
+  }, [user, authLoading, isStaff, isTutor, toast]);
 
   useEffect(() => {
     fetchData();
   }, [fetchData]);
+
+  // Auto-open classroom when deep-linked from Dashboard (?join=<sessionId>)
+  useEffect(() => {
+    const joinId = searchParams.get("join");
+    if (!joinId || loading || sessions.length === 0) return;
+
+    const target = sessions.find((s) => s.id === joinId);
+    if (target && target.status !== "ended") {
+      setActiveRoom(target);
+    }
+    setSearchParams({}, { replace: true });
+  }, [searchParams, setSearchParams, loading, sessions]);
 
   const selectedGroupClass = useMemo(() => {
     return groupClasses.find((c) => c.id === form.group_class_id) || null;
@@ -231,7 +253,6 @@ export default function LiveClasses() {
     return subjectBank.map((s) => s.name);
   }, [selectedGroupClass, subjectBank]);
 
-  // Keep subject dropdown synced when switching group class
   useEffect(() => {
     if (form.mode !== "group") return;
     if (
@@ -263,7 +284,8 @@ export default function LiveClasses() {
         String(s.title || "").toLowerCase().includes(term) ||
         String(s.subject_name || "").toLowerCase().includes(term) ||
         String(s.class_title || "").toLowerCase().includes(term) ||
-        String(s.student_name || "").toLowerCase().includes(term);
+        String(s.student_name || "").toLowerCase().includes(term) ||
+        String(s.topic_summary || "").toLowerCase().includes(term);
 
       return matchesStatus && matchesTrack && matchesTerm;
     });
@@ -272,8 +294,8 @@ export default function LiveClasses() {
     return list.sort((a, b) => {
       const rDiff = (rank[a.status] ?? 1) - (rank[b.status] ?? 1);
       if (rDiff !== 0) return rDiff;
-      const tA = new Date(a.scheduled_at).getTime();
-      const tB = new Date(b.scheduled_at).getTime();
+      const tA = new Date(a.ended_at || a.scheduled_at).getTime();
+      const tB = new Date(b.ended_at || b.scheduled_at).getTime();
       return a.status === "ended" ? tB - tA : tA - tB;
     });
   }, [sessions, search, trackFilter, statusFilter]);
@@ -287,8 +309,10 @@ export default function LiveClasses() {
   }
   if (!user) return <Navigate to="/login" replace />;
 
+  const displayName =
+    profile?.full_name || user.email?.split("@")[0] || "Participant";
+
   function openScheduleForm() {
-    setFeedback({ type: "", text: "" });
     setForm((prev) => ({
       ...prev,
       title: "",
@@ -300,29 +324,28 @@ export default function LiveClasses() {
 
   async function handleSchedule(e) {
     e.preventDefault();
-    setFeedback({ type: "", text: "" });
 
     const isPrivate = form.mode === "one_on_one";
 
     if (isPrivate && !selectedOneOnOnePlan) {
-      setFeedback({
-        type: "error",
-        text: "Select an assigned 1-on-1 student plan before scheduling.",
-      });
+      toast.error(
+        "Select an assigned 1-on-1 student plan before scheduling.",
+        "Missing Student"
+      );
       return;
     }
 
     if (!isPrivate && !selectedGroupClass) {
-      setFeedback({
-        type: "error",
-        text: "Select an Exam Program or General Class before scheduling.",
-      });
+      toast.error(
+        "Select an Exam Program or General Class before scheduling.",
+        "Missing Class"
+      );
       return;
     }
 
     const cleanTitle = form.title.trim();
     if (!cleanTitle) {
-      setFeedback({ type: "error", text: "Session title is required." });
+      toast.error("Session title is required.", "Missing Title");
       return;
     }
 
@@ -340,6 +363,7 @@ export default function LiveClasses() {
       const payload = isPrivate
         ? {
             tutor_id: user.id,
+            tutor_name: displayName,
             session_type: "one_on_one",
             plan_id: selectedOneOnOnePlan.id,
             student_id: selectedOneOnOnePlan.student_id,
@@ -358,6 +382,7 @@ export default function LiveClasses() {
           }
         : {
             tutor_id: user.id,
+            tutor_name: displayName,
             session_type:
               selectedGroupClass.class_type === "general_class"
                 ? "general_class"
@@ -385,63 +410,214 @@ export default function LiveClasses() {
 
       setSessions((prev) => [created, ...prev]);
       setShowForm(false);
-      setFeedback({
-        type: "success",
-        text: form.start_immediately
-          ? `"${created.title}" is now LIVE! Students enrolled in this track can join immediately.`
+
+      toast.success(
+        form.start_immediately
+          ? `"${created.title}" is now LIVE! Enrolled students can join immediately.`
           : `Scheduled "${created.title}" cleanly.`,
-      });
+        form.start_immediately ? "Classroom Live" : "Session Scheduled"
+      );
 
       if (form.start_immediately) {
         setActiveRoom(created);
       }
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not schedule live class.",
-      });
+      toast.error(
+        err.message || "Could not schedule live class.",
+        "Schedule Failed"
+      );
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleStatusChange(session, newStatus, openAfter = false) {
+  async function handleGoLive(session) {
     setBusyId(session.id);
-    setFeedback({ type: "", text: "" });
     try {
       const { error: err } = await supabase
         .from("live_sessions")
-        .update({ status: newStatus })
+        .update({ status: "live" })
         .eq("id", session.id);
 
       if (err) throw err;
 
-      const updated = { ...session, status: newStatus };
+      const updated = { ...session, status: "live" };
       setSessions((prev) =>
         prev.map((s) => (s.id === session.id ? updated : s))
       );
-      if (newStatus === "ended" && activeRoom?.id === session.id) {
-        setActiveRoom(null);
-      }
-      if (openAfter) {
-        setActiveRoom(updated);
-      }
+      setActiveRoom(updated);
+      toast.success(
+        `"${session.title}" is now LIVE.`,
+        "Classroom Live"
+      );
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not update session status.",
-      });
+      toast.error(
+        err.message || "Could not start live class.",
+        "Launch Failed"
+      );
     } finally {
       setBusyId(null);
     }
   }
 
+  // Open 10-Second End-Class Attendance & Summary Modal
+  async function openEndClassModal(session) {
+    const existingAttendees = Array.isArray(session.attendees)
+      ? session.attendees
+      : [];
+
+    setEndModal({
+      session,
+      isEdit: session.status === "ended",
+      topic_summary: session.topic_summary || "",
+      homework_note: session.homework_note || "",
+      actual_duration_minutes:
+        Number(session.actual_duration_minutes) ||
+        Number(session.duration_minutes) ||
+        60,
+      attendees: existingAttendees,
+    });
+
+    // If attendees were already saved, keep them; otherwise fetch active roster
+    if (existingAttendees.length > 0) return;
+
+    if (session.session_type === "one_on_one") {
+      if (session.student_id) {
+        setEndModal((prev) =>
+          prev
+            ? {
+                ...prev,
+                attendees: [
+                  {
+                    student_id: session.student_id,
+                    student_name: session.student_name || "Student",
+                    present: true,
+                  },
+                ],
+              }
+            : null
+        );
+      }
+      return;
+    }
+
+    if (session.group_class_id) {
+      setLoadingRoster(true);
+      const { data: rosterRows, error: rErr } = await supabase
+        .from("group_enrollments")
+        .select("student_id, student_name, student_email")
+        .eq("class_id", session.group_class_id)
+        .eq("status", "active")
+        .order("student_name", { ascending: true });
+
+      setLoadingRoster(false);
+      if (!rErr && Array.isArray(rosterRows)) {
+        const list = rosterRows.map((r) => ({
+          student_id: r.student_id,
+          student_name: r.student_name || r.student_email || "Student",
+          present: true,
+        }));
+        setEndModal((prev) => (prev ? { ...prev, attendees: list } : null));
+      }
+    }
+  }
+
+  function toggleAttendee(studentId) {
+    setEndModal((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        attendees: (prev.attendees || []).map((a) =>
+          a.student_id === studentId ? { ...a, present: !a.present } : a
+        ),
+      };
+    });
+  }
+
+  function setAllAttendees(presentBool) {
+    setEndModal((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        attendees: (prev.attendees || []).map((a) => ({
+          ...a,
+          present: presentBool,
+        })),
+      };
+    });
+  }
+
+  async function handleSaveEndClass(e) {
+    e.preventDefault();
+    if (!endModal?.session) return;
+
+    setSavingEndLog(true);
+    try {
+      const target = endModal.session;
+      const nowIso = target.ended_at || new Date().toISOString();
+      const updatePayload = {
+        status: "ended",
+        ended_at: nowIso,
+        tutor_name: target.tutor_name || displayName,
+        actual_duration_minutes:
+          Number(endModal.actual_duration_minutes) ||
+          Number(target.duration_minutes) ||
+          60,
+        topic_summary: endModal.topic_summary.trim() || null,
+        homework_note: endModal.homework_note.trim() || null,
+        attendees: endModal.attendees || [],
+      };
+
+      const { error: err } = await supabase
+        .from("live_sessions")
+        .update(updatePayload)
+        .eq("id", target.id);
+
+      if (err) throw err;
+
+      const updated = { ...target, ...updatePayload };
+      setSessions((prev) =>
+        prev.map((s) => (s.id === target.id ? updated : s))
+      );
+
+      if (activeRoom?.id === target.id) {
+        setActiveRoom(null);
+      }
+
+      const presentCount = (endModal.attendees || []).filter(
+        (a) => a.present
+      ).length;
+      const totalCount = (endModal.attendees || []).length;
+      const wasEdit = endModal.isEdit;
+
+      setEndModal(null);
+      toast.success(
+        totalCount > 0
+          ? `Saved summary & attendance (${presentCount}/${totalCount} present) for "${target.title}".`
+          : `Saved session summary for "${target.title}".`,
+        wasEdit ? "Session Log Updated" : "Class Ended & Logged"
+      );
+    } catch (err) {
+      toast.error(
+        err.message || "Could not save attendance and session summary.",
+        "Save Failed"
+      );
+    } finally {
+      setSavingEndLog(false);
+    }
+  }
+
   async function handleDeleteSession(session) {
-    const ok = window.confirm(`Delete live session "${session.title}"?`);
+    const ok = await confirm({
+      title: `Delete "${session.title}"?`,
+      message:
+        "This permanently removes this live classroom and any attendance log attached to it.",
+      confirmText: "Delete Session",
+      tone: "danger",
+    });
     if (!ok) return;
 
     setBusyId(session.id);
-    setFeedback({ type: "", text: "" });
     try {
       const { error: err } = await supabase
         .from("live_sessions")
@@ -451,22 +627,15 @@ export default function LiveClasses() {
 
       setSessions((prev) => prev.filter((s) => s.id !== session.id));
       if (activeRoom?.id === session.id) setActiveRoom(null);
-      setFeedback({
-        type: "success",
-        text: `Deleted "${session.title}".`,
-      });
+      toast.success(`Deleted "${session.title}".`, "Session Deleted");
     } catch (err) {
-      setFeedback({
-        type: "error",
-        text: err.message || "Could not delete session.",
-      });
+      toast.error(err.message || "Could not delete session.", "Delete Failed");
     } finally {
       setBusyId(null);
     }
   }
 
   const liveCount = sessions.filter((s) => s.status === "live").length;
-  const displayName = profile?.full_name || user.email || "Participant";
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-7">
@@ -492,8 +661,8 @@ export default function LiveClasses() {
           </div>
           <p className="text-xs sm:text-sm text-ink/70 mt-1">
             {isStaff
-              ? "Schedule and launch scoped in-browser rooms for your assigned 1-on-1 students, Exam Programs, and General Classes."
-              : "Only live classrooms for your active 1-on-1 plans, Exam Programs, and General Classes appear here."}
+              ? "Schedule, launch, and log attendance for your assigned 1-on-1 students, Exam Programs, and General Classes."
+              : "Join live classrooms and review past session summaries for your active 1-on-1 plans and cohorts."}
           </p>
         </div>
 
@@ -508,33 +677,6 @@ export default function LiveClasses() {
           </button>
         )}
       </div>
-
-      {/* Feedback */}
-      {feedback.text && (
-        <div
-          className={`p-4 rounded-2xl border text-sm flex items-center justify-between gap-3 ${
-            feedback.type === "error"
-              ? "bg-rose-50 border-rose-200 text-rose-800"
-              : "bg-emerald-50 border-emerald-200 text-emerald-800"
-          }`}
-        >
-          <div className="flex items-center gap-2.5">
-            {feedback.type === "error" ? (
-              <AlertCircle className="w-4 h-4 shrink-0" />
-            ) : (
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-            )}
-            <span>{feedback.text}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedback({ type: "", text: "" })}
-            className="opacity-60 hover:opacity-100"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
 
       {/* Embedded In-Browser Classroom */}
       {activeRoom && (
@@ -559,7 +701,7 @@ export default function LiveClasses() {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <a
                 href={`https://meet.jit.si/${activeRoom.room_name}#userInfo.displayName="${encodeURIComponent(
                   displayName
@@ -570,12 +712,26 @@ export default function LiveClasses() {
               >
                 <ExternalLink className="w-3.5 h-3.5 text-gold" /> Fullscreen
               </a>
+
+              {isStaff &&
+                (isAdmin || activeRoom.tutor_id === user.id) &&
+                activeRoom.status !== "ended" && (
+                  <button
+                    type="button"
+                    onClick={() => openEndClassModal(activeRoom)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gold text-navy hover:opacity-95 text-xs font-bold"
+                  >
+                    <ClipboardList className="w-3.5 h-3.5" /> End &amp; Log
+                    Class
+                  </button>
+                )}
+
               <button
                 type="button"
                 onClick={() => setActiveRoom(null)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
               >
-                <X className="w-4 h-4" /> Leave Class
+                <X className="w-4 h-4" /> Leave
               </button>
             </div>
           </div>
@@ -705,8 +861,11 @@ export default function LiveClasses() {
                     <option value="">Select class...</option>
                     {groupClasses.map((cls) => (
                       <option key={cls.id} value={cls.id}>
-                        [{cls.class_type === "general_class" ? "General" : "Program"}]{" "}
-                        {cls.title}
+                        [
+                        {cls.class_type === "general_class"
+                          ? "General"
+                          : "Program"}
+                        ] {cls.title}
                       </option>
                     ))}
                   </select>
@@ -891,7 +1050,7 @@ export default function LiveClasses() {
             <div className="flex gap-1 bg-white p-1 rounded-xl border border-navy/10">
               {[
                 { key: "upcoming", label: "Active & Upcoming" },
-                { key: "ended", label: "Ended" },
+                { key: "ended", label: "Ended & Logs" },
                 { key: "all", label: "All" },
               ].map((tab) => (
                 <button
@@ -941,7 +1100,7 @@ export default function LiveClasses() {
               ? isStaff
                 ? "Click 'Schedule Live Class' above to launch a private 1-on-1 session or a group cohort classroom."
                 : "Your tutor will schedule your 1-on-1 or group live classes here. Check back before your next appointment slot."
-              : "Try switching between Active & Upcoming, Ended, or All tracks."}
+              : "Try switching between Active & Upcoming, Ended & Logs, or All tracks."}
           </p>
         </div>
       ) : (
@@ -952,6 +1111,14 @@ export default function LiveClasses() {
             const isLive = session.status === "live";
             const isEnded = session.status === "ended";
             const canManage = isAdmin || session.tutor_id === user.id;
+
+            const attendees = Array.isArray(session.attendees)
+              ? session.attendees
+              : [];
+            const presentCount = attendees.filter((a) => a.present).length;
+            const myAttendance = !isStaff
+              ? attendees.find((a) => a.student_id === user.id)
+              : null;
 
             return (
               <div
@@ -1019,10 +1186,67 @@ export default function LiveClasses() {
                     <p className="flex items-center gap-1.5">
                       <Clock className="w-3.5 h-3.5 text-gold shrink-0" />
                       <span>
-                        {formatDurationLabel(session.duration_minutes)}
+                        {formatDurationLabel(
+                          isEnded
+                            ? session.actual_duration_minutes ||
+                                session.duration_minutes
+                            : session.duration_minutes
+                        )}
+                        {session.tutor_name
+                          ? ` • Host: ${session.tutor_name}`
+                          : ""}
                       </span>
                     </p>
                   </div>
+
+                  {/* Ended Session Summary & Attendance Recap */}
+                  {isEnded &&
+                    (session.topic_summary ||
+                      session.homework_note ||
+                      attendees.length > 0) && (
+                      <div className="p-3.5 rounded-2xl bg-cream/75 border border-navy/10 space-y-2 text-xs">
+                        {isStaff && attendees.length > 0 && (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="inline-flex items-center gap-1 font-bold text-navy">
+                              <Users className="w-3.5 h-3.5 text-gold" />
+                              Attendance
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-bold">
+                              {presentCount}/{attendees.length} Present
+                            </span>
+                          </div>
+                        )}
+
+                        {!isStaff && myAttendance && (
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                              myAttendance.present
+                                ? "bg-emerald-100 text-emerald-800"
+                                : "bg-rose-100 text-rose-700"
+                            }`}
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            {myAttendance.present
+                              ? "Marked Present"
+                              : "Marked Absent"}
+                          </span>
+                        )}
+
+                        {session.topic_summary && (
+                          <p className="text-navy/85 leading-relaxed">
+                            <strong className="text-navy">Covered:</strong>{" "}
+                            {session.topic_summary}
+                          </p>
+                        )}
+
+                        {session.homework_note && (
+                          <p className="text-ink/75 leading-relaxed">
+                            <strong className="text-navy">Next / Task:</strong>{" "}
+                            {session.homework_note}
+                          </p>
+                        )}
+                      </div>
+                    )}
                 </div>
 
                 {/* Action Footer */}
@@ -1048,22 +1272,29 @@ export default function LiveClasses() {
                         <button
                           type="button"
                           disabled={busyId === session.id}
-                          onClick={() =>
-                            handleStatusChange(session, "live", true)
-                          }
+                          onClick={() => handleGoLive(session)}
                           className="flex-1 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 font-bold hover:bg-emerald-100 disabled:opacity-50"
                         >
                           Go Live &amp; Join
                         </button>
                       )}
-                      {!isEnded && (
+                      {!isEnded ? (
                         <button
                           type="button"
                           disabled={busyId === session.id}
-                          onClick={() => handleStatusChange(session, "ended")}
-                          className="flex-1 py-1.5 rounded-lg bg-slate-100 text-slate-700 font-semibold hover:bg-slate-200 disabled:opacity-50"
+                          onClick={() => openEndClassModal(session)}
+                          className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-lg bg-slate-100 text-navy font-bold hover:bg-slate-200 disabled:opacity-50"
                         >
-                          End Class
+                          <ClipboardList className="w-3.5 h-3.5 text-gold" />
+                          End &amp; Log
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => openEndClassModal(session)}
+                          className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-lg bg-cream border border-navy/15 text-navy font-bold hover:border-gold"
+                        >
+                          <Pencil className="w-3.5 h-3.5 text-gold" /> Edit Log
                         </button>
                       )}
                       <button
@@ -1081,6 +1312,195 @@ export default function LiveClasses() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* ================= 10-SECOND END-CLASS ATTENDANCE & SUMMARY MODAL ================= */}
+      {endModal && (
+        <div
+          className="fixed inset-0 z-50 bg-navy/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !savingEndLog && setEndModal(null)}
+        >
+          <form
+            onSubmit={handleSaveEndClass}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-6 sm:p-7 shadow-2xl border border-navy/10 space-y-5"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                  10-Second Session Log
+                </span>
+                <h3 className="text-xl font-bold text-navy mt-1">
+                  {endModal.isEdit
+                    ? "Edit Attendance & Summary"
+                    : "End Class & Log Attendance"}
+                </h3>
+                <p className="text-xs text-ink/70 mt-0.5">
+                  {endModal.session.title} •{" "}
+                  {endModal.session.class_title || "Live Session"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEndModal(null)}
+                className="text-navy/50 hover:text-navy"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Attendance Checklist */}
+            <div className="p-4 rounded-2xl bg-cream/70 border border-navy/10 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase tracking-wider text-navy">
+                  Attendance ({endModal.attendees.filter((a) => a.present).length}
+                  /{endModal.attendees.length})
+                </p>
+                {endModal.attendees.length > 1 && (
+                  <div className="flex items-center gap-2 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setAllAttendees(true)}
+                      className="text-emerald-700 hover:underline"
+                    >
+                      All Present
+                    </button>
+                    <span className="text-navy/30">•</span>
+                    <button
+                      type="button"
+                      onClick={() => setAllAttendees(false)}
+                      className="text-rose-700 hover:underline"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {loadingRoster ? (
+                <p className="text-xs text-navy/60 py-2">
+                  Loading enrolled students...
+                </p>
+              ) : endModal.attendees.length === 0 ? (
+                <p className="text-xs text-ink/65">
+                  No enrolled students found on this roster yet — you can still
+                  save your session summary below.
+                </p>
+              ) : (
+                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                  {endModal.attendees.map((att) => (
+                    <button
+                      key={att.student_id}
+                      type="button"
+                      onClick={() => toggleAttendee(att.student_id)}
+                      className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl border text-xs font-bold transition-all ${
+                        att.present
+                          ? "bg-emerald-50 border-emerald-300 text-emerald-900"
+                          : "bg-white border-navy/15 text-navy/60"
+                      }`}
+                    >
+                      <span>{att.student_name}</span>
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] ${
+                          att.present
+                            ? "bg-emerald-600 text-white"
+                            : "bg-slate-100 text-slate-500"
+                        }`}
+                      >
+                        {att.present && <Check className="w-3 h-3" />}
+                        {att.present ? "Present" : "Absent"}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Duration Delivered */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                Actual Duration Delivered
+              </label>
+              <select
+                value={endModal.actual_duration_minutes}
+                onChange={(e) =>
+                  setEndModal((prev) => ({
+                    ...prev,
+                    actual_duration_minutes: Number(e.target.value),
+                  }))
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+              >
+                {DURATION_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Topic Covered */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                Topic Covered (1-Line Summary)
+              </label>
+              <input
+                type="text"
+                placeholder="e.g. Completed Quadratic Formula & 5 WAEC past questions"
+                value={endModal.topic_summary}
+                onChange={(e) =>
+                  setEndModal((prev) => ({
+                    ...prev,
+                    topic_summary: e.target.value,
+                  }))
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm text-navy focus:outline-none focus:border-gold"
+              />
+            </div>
+
+            {/* Optional Homework / Next Steps */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-navy/70 mb-1">
+                Homework / Next Class Note (Optional)
+              </label>
+              <textarea
+                rows={2}
+                placeholder="e.g. Attempt CBT Mock Quiz 2 before Friday's session."
+                value={endModal.homework_note}
+                onChange={(e) =>
+                  setEndModal((prev) => ({
+                    ...prev,
+                    homework_note: e.target.value,
+                  }))
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm text-navy focus:outline-none focus:border-gold"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-3 pt-2 border-t border-navy/10">
+              <button
+                type="button"
+                disabled={savingEndLog}
+                onClick={() => setEndModal(null)}
+                className="px-4 py-2.5 rounded-xl border border-navy/15 text-navy text-xs font-bold hover:border-gold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEndLog}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4 text-gold" />
+                {savingEndLog
+                  ? "Saving..."
+                  : endModal.isEdit
+                  ? "Save Log Changes"
+                  : "End Class & Save Log"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

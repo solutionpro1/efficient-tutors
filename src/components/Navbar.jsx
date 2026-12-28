@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import {
   Menu,
@@ -15,6 +15,7 @@ import {
   Globe,
 } from "lucide-react";
 import { useAuth } from "../lib/AuthContext";
+import { supabase } from "../lib/supabase";
 import { SITE } from "../data/siteContent";
 import BrandLogo from "./BrandLogo";
 
@@ -37,8 +38,19 @@ function getInitials(name, email) {
   return source.slice(0, 2).toUpperCase();
 }
 
+function getChatReadMap(userId) {
+  if (!userId) return {};
+  try {
+    const raw = localStorage.getItem(`et_chat_last_read_${userId}`);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function Navbar() {
   const [open, setOpen] = useState(false);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
   const { user, profile, signOut } = useAuth();
   const location = useLocation();
   const navigate = useNavigate();
@@ -93,6 +105,89 @@ export default function Navbar() {
         { name: "Chat", path: "/dashboard/chat", icon: MessageSquare },
       ];
 
+  // Check unread messages strictly within this user's RLS-scoped channels
+  const checkUnreadChat = useCallback(async () => {
+    if (!user?.id) {
+      setUnreadChatCount(0);
+      return;
+    }
+
+    try {
+      const fourteenDaysAgo = new Date(
+        Date.now() - 14 * 24 * 60 * 60 * 1000
+      ).toISOString();
+
+      const { data, error } = await supabase
+        .from("messages")
+        .select("id, channel_key, sender_id, created_at")
+        .neq("sender_id", user.id)
+        .not("channel_key", "is", null)
+        .gte("created_at", fourteenDaysAgo)
+        .order("created_at", { ascending: false })
+        .limit(80);
+
+      if (error || !Array.isArray(data)) return;
+
+      const readMap = getChatReadMap(user.id);
+      let unread = 0;
+
+      for (const msg of data) {
+        const lastReadIso = readMap[msg.channel_key];
+        const msgTime = new Date(msg.created_at).getTime();
+        const readTime = lastReadIso ? new Date(lastReadIso).getTime() : 0;
+        if (msgTime > readTime) {
+          unread += 1;
+        }
+      }
+
+      setUnreadChatCount(unread);
+    } catch {
+      // Fail silently in navbar
+    }
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user?.id) {
+      setUnreadChatCount(0);
+      return;
+    }
+
+    checkUnreadChat();
+
+    const handleReadSync = () => checkUnreadChat();
+    window.addEventListener("et-chat-read-updated", handleReadSync);
+    window.addEventListener("storage", handleReadSync);
+
+    const rtChannel = supabase
+      .channel(`navbar-unread-${user.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "messages",
+        },
+        (payload) => {
+          if (payload.new?.sender_id && payload.new.sender_id !== user.id) {
+            checkUnreadChat();
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      window.removeEventListener("et-chat-read-updated", handleReadSync);
+      window.removeEventListener("storage", handleReadSync);
+      supabase.removeChannel(rtChannel);
+    };
+  }, [user?.id, checkUnreadChat]);
+
+  useEffect(() => {
+    if (user?.id && isPortal) {
+      checkUnreadChat();
+    }
+  }, [location.pathname, user?.id, isPortal, checkUnreadChat]);
+
   async function handleLogout() {
     setOpen(false);
     await signOut();
@@ -132,6 +227,9 @@ export default function Navbar() {
           <nav className="hidden lg:flex items-center gap-1 bg-white/80 p-1 rounded-2xl border border-navy/10">
             {portalLinks.map((item) => {
               const Icon = item.icon;
+              const isChatItem = item.path === "/dashboard/chat";
+              const showBadge = isChatItem && unreadChatCount > 0;
+
               return (
                 <NavLink
                   key={item.path}
@@ -146,7 +244,17 @@ export default function Navbar() {
                   }
                 >
                   <Icon className="w-3.5 h-3.5 text-gold shrink-0" />
-                  {item.name}
+                  <span>{item.name}</span>
+                  {showBadge && (
+                    <span
+                      title={`${unreadChatCount} unread chat ${
+                        unreadChatCount === 1 ? "message" : "messages"
+                      }`}
+                      className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-gold text-navy text-[10px] font-extrabold leading-none"
+                    >
+                      {unreadChatCount > 9 ? "9+" : unreadChatCount}
+                    </span>
+                  )}
                 </NavLink>
               );
             })}
@@ -242,11 +350,14 @@ export default function Navbar() {
         <button
           type="button"
           onClick={() => setOpen(!open)}
-          className="lg:hidden p-2 text-navy rounded-lg hover:bg-navy/5"
+          className="lg:hidden relative p-2 text-navy rounded-lg hover:bg-navy/5"
           aria-label="Toggle Menu"
           aria-expanded={open}
         >
           {open ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
+          {!open && isPortal && unreadChatCount > 0 && (
+            <span className="absolute top-1.5 right-1.5 w-2.5 h-2.5 rounded-full bg-gold ring-2 ring-cream" />
+          )}
         </button>
       </div>
 
@@ -272,6 +383,9 @@ export default function Navbar() {
 
               {portalLinks.map((item) => {
                 const Icon = item.icon;
+                const isChatItem = item.path === "/dashboard/chat";
+                const showBadge = isChatItem && unreadChatCount > 0;
+
                 return (
                   <NavLink
                     key={item.path}
@@ -279,15 +393,22 @@ export default function Navbar() {
                     end={item.end}
                     onClick={() => setOpen(false)}
                     className={({ isActive }) =>
-                      `flex items-center gap-2.5 py-2.5 px-3 rounded-xl text-sm font-bold transition-colors ${
+                      `flex items-center justify-between gap-2.5 py-2.5 px-3 rounded-xl text-sm font-bold transition-colors ${
                         isActive
                           ? "bg-navy text-cream"
                           : "text-navy hover:bg-navy/5"
                       }`
                     }
                   >
-                    <Icon className="w-4 h-4 text-gold" />
-                    {item.name}
+                    <span className="inline-flex items-center gap-2.5">
+                      <Icon className="w-4 h-4 text-gold" />
+                      {item.name}
+                    </span>
+                    {showBadge && (
+                      <span className="inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full bg-gold text-navy text-[11px] font-extrabold">
+                        {unreadChatCount > 9 ? "9+" : unreadChatCount}
+                      </span>
+                    )}
                   </NavLink>
                 );
               })}

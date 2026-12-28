@@ -10,11 +10,11 @@ import {
   GraduationCap,
   Video,
   Shield,
-  AlertCircle,
   RefreshCw,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthContext";
+import { useToast } from "../../lib/ToastContext";
 
 const TRACK_BADGES = {
   one_on_one: {
@@ -51,8 +51,19 @@ function formatMessageTime(isoStr = "") {
   return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} • ${timePart}`;
 }
 
+function loadReadMap(userId) {
+  if (!userId) return {};
+  try {
+    const raw = localStorage.getItem(`et_chat_last_read_${userId}`);
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function Chat() {
   const { user, profile, loading: authLoading } = useAuth();
+  const { toast } = useToast();
 
   const role = profile?.role || "student";
   const isAdmin = ["admin", "super_admin"].includes(role);
@@ -62,48 +73,105 @@ export default function Chat() {
   const [channels, setChannels] = useState([]);
   const [selectedKey, setSelectedKey] = useState("");
   const [messages, setMessages] = useState([]);
+  const [recentMessages, setRecentMessages] = useState([]);
+  const [readMap, setReadMap] = useState({});
   const [newMessage, setNewMessage] = useState("");
 
   const [loadingChannels, setLoadingChannels] = useState(true);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState("");
 
   const [search, setSearch] = useState("");
   const [trackFilter, setTrackFilter] = useState("all"); // all | one_on_one | program | general_class
   const [mobileShowChat, setMobileShowChat] = useState(false);
 
   const bottomRef = useRef(null);
+  const selectedKeyRef = useRef("");
+  const channelKeysRef = useRef(new Set());
+
+  useEffect(() => {
+    selectedKeyRef.current = selectedKey;
+  }, [selectedKey]);
+
+  useEffect(() => {
+    channelKeysRef.current = new Set(channels.map((c) => c.key));
+  }, [channels]);
+
+  useEffect(() => {
+    if (user?.id) {
+      setReadMap(loadReadMap(user.id));
+    }
+  }, [user?.id]);
+
+  // Mark a channel read using max(clientNow, latestServerMsgTime) to eliminate clock skew
+  const markChannelRead = useCallback(
+    (channelKey, latestMsgIso = "") => {
+      if (!user?.id || !channelKey) return;
+      const latestMs = latestMsgIso ? new Date(latestMsgIso).getTime() : 0;
+      const safeIso = new Date(Math.max(Date.now(), latestMs) + 500).toISOString();
+
+      setReadMap((prev) => {
+        const updated = { ...prev, [channelKey]: safeIso };
+        try {
+          localStorage.setItem(
+            `et_chat_last_read_${user.id}`,
+            JSON.stringify(updated)
+          );
+        } catch {
+          // Ignore storage quota errors
+        }
+        window.dispatchEvent(new Event("et-chat-read-updated"));
+        return updated;
+      });
+    },
+    [user?.id]
+  );
 
   const loadChannels = useCallback(async () => {
     if (!user || authLoading) return;
     setLoadingChannels(true);
-    setError("");
 
     try {
       const built = [];
+      const fourteenDaysAgo = new Date(
+        Date.now() - 14 * 24 * 60 * 60 * 1000
+      ).toISOString();
+
+      const recentQuery = supabase
+        .from("messages")
+        .select("id, channel_key, sender_id, created_at")
+        .neq("sender_id", user.id)
+        .not("channel_key", "is", null)
+        .gte("created_at", fourteenDaysAgo)
+        .order("created_at", { ascending: false })
+        .limit(200);
 
       if (isStudent) {
-        const [{ data: plans, error: planErr }, { data: enrolls, error: enrErr }] =
-          await Promise.all([
-            supabase
-              .from("student_course_plans")
-              .select(
-                "id, subject_name, class_level, exam_focus, status, assigned_tutor_id"
-              )
-              .eq("student_id", user.id)
-              .in("status", ["active", "confirmed"])
-              .order("created_at", { ascending: true }),
-            supabase
-              .from("group_enrollments")
-              .select("id, class_id, selected_subjects, group_classes(*)")
-              .eq("student_id", user.id)
-              .eq("status", "active")
-              .order("enrolled_at", { ascending: false }),
-          ]);
+        const [
+          { data: plans, error: planErr },
+          { data: enrolls, error: enrErr },
+          { data: recentRows },
+        ] = await Promise.all([
+          supabase
+            .from("student_course_plans")
+            .select(
+              "id, subject_name, class_level, exam_focus, status, assigned_tutor_id"
+            )
+            .eq("student_id", user.id)
+            .in("status", ["active", "confirmed"])
+            .order("created_at", { ascending: true }),
+          supabase
+            .from("group_enrollments")
+            .select("id, class_id, selected_subjects, group_classes(*)")
+            .eq("student_id", user.id)
+            .eq("status", "active")
+            .order("enrolled_at", { ascending: false }),
+          recentQuery,
+        ]);
 
         if (planErr) throw planErr;
         if (enrErr) throw enrErr;
+        setRecentMessages(recentRows || []);
 
         (enrolls || []).forEach((enr) => {
           const cls = enr.group_classes;
@@ -122,7 +190,10 @@ export default function Chat() {
             groupClassId: cls.id,
             title: cls.title,
             subtitle: subjectsText || "Cohort group discussion",
-            meta: type === "general_class" ? "General Class Chat" : "Exam Program Chat",
+            meta:
+              type === "general_class"
+                ? "General Class Chat"
+                : "Exam Program Chat",
           });
         });
 
@@ -140,24 +211,29 @@ export default function Chat() {
           });
         });
       } else if (isTutor) {
-        const [{ data: plans, error: planErr }, { data: links, error: linkErr }] =
-          await Promise.all([
-            supabase
-              .from("student_course_plans")
-              .select(
-                "id, student_name, subject_name, class_level, exam_focus, status"
-              )
-              .eq("assigned_tutor_id", user.id)
-              .in("status", ["active", "confirmed"])
-              .order("student_name", { ascending: true }),
-            supabase
-              .from("group_class_tutors")
-              .select("class_id, group_classes(*)")
-              .eq("tutor_id", user.id),
-          ]);
+        const [
+          { data: plans, error: planErr },
+          { data: links, error: linkErr },
+          { data: recentRows },
+        ] = await Promise.all([
+          supabase
+            .from("student_course_plans")
+            .select(
+              "id, student_name, subject_name, class_level, exam_focus, status"
+            )
+            .eq("assigned_tutor_id", user.id)
+            .in("status", ["active", "confirmed"])
+            .order("student_name", { ascending: true }),
+          supabase
+            .from("group_class_tutors")
+            .select("class_id, group_classes(*)")
+            .eq("tutor_id", user.id),
+          recentQuery,
+        ]);
 
         if (planErr) throw planErr;
         if (linkErr) throw linkErr;
+        setRecentMessages(recentRows || []);
 
         (links || []).forEach((row) => {
           const cls = row.group_classes;
@@ -184,32 +260,37 @@ export default function Chat() {
             planId: plan.id,
             groupClassId: null,
             title: `${plan.student_name || "Student"} — ${plan.subject_name}`,
-            subtitle: [plan.class_level, plan.exam_focus]
-              .filter(Boolean)
-              .join(" • ") || "1-on-1 Private Student",
+            subtitle:
+              [plan.class_level, plan.exam_focus].filter(Boolean).join(" • ") ||
+              "1-on-1 Private Student",
             meta: "Assigned 1-on-1",
           });
         });
       } else {
         // Admin / Super Admin sees all active group classes and active 1-on-1 plans
-        const [{ data: plans, error: planErr }, { data: classes, error: clsErr }] =
-          await Promise.all([
-            supabase
-              .from("student_course_plans")
-              .select(
-                "id, student_name, subject_name, class_level, exam_focus, status, assigned_tutor_id"
-              )
-              .in("status", ["active", "confirmed"])
-              .order("created_at", { ascending: false }),
-            supabase
-              .from("group_classes")
-              .select("*")
-              .eq("is_active", true)
-              .order("created_at", { ascending: false }),
-          ]);
+        const [
+          { data: plans, error: planErr },
+          { data: classes, error: clsErr },
+          { data: recentRows },
+        ] = await Promise.all([
+          supabase
+            .from("student_course_plans")
+            .select(
+              "id, student_name, subject_name, class_level, exam_focus, status, assigned_tutor_id"
+            )
+            .in("status", ["active", "confirmed"])
+            .order("created_at", { ascending: false }),
+          supabase
+            .from("group_classes")
+            .select("*")
+            .eq("is_active", true)
+            .order("created_at", { ascending: false }),
+          recentQuery,
+        ]);
 
         if (planErr) throw planErr;
         if (clsErr) throw clsErr;
+        setRecentMessages(recentRows || []);
 
         (classes || []).forEach((cls) => {
           const type =
@@ -221,8 +302,7 @@ export default function Chat() {
             groupClassId: cls.id,
             title: cls.title,
             subtitle:
-              (cls.fixed_subjects || []).join(", ") ||
-              "Open cohort channel",
+              (cls.fixed_subjects || []).join(", ") || "Open cohort channel",
             meta: type === "general_class" ? "General Class" : "Exam Program",
           });
         });
@@ -251,15 +331,30 @@ export default function Chat() {
         return built[0]?.key || "";
       });
     } catch (err) {
-      setError(err.message || "Could not load chat channels.");
+      toast.error(err.message || "Could not load chat channels.", "Load Failed");
     } finally {
       setLoadingChannels(false);
     }
-  }, [user, authLoading, isStudent, isTutor]);
+  }, [user, authLoading, isStudent, isTutor, toast]);
 
   useEffect(() => {
     loadChannels();
   }, [loadChannels]);
+
+  // Compute unread counts per channel
+  const unreadByChannel = useMemo(() => {
+    const counts = {};
+    recentMessages.forEach((msg) => {
+      if (!msg.channel_key || msg.sender_id === user?.id) return;
+      const lastReadIso = readMap[msg.channel_key];
+      const msgMs = new Date(msg.created_at).getTime();
+      const readMs = lastReadIso ? new Date(lastReadIso).getTime() : 0;
+      if (msgMs > readMs) {
+        counts[msg.channel_key] = (counts[msg.channel_key] || 0) + 1;
+      }
+    });
+    return counts;
+  }, [recentMessages, readMap, user?.id]);
 
   const selectedChannel = useMemo(() => {
     return channels.find((c) => c.key === selectedKey) || null;
@@ -279,7 +374,56 @@ export default function Chat() {
     });
   }, [channels, search, trackFilter]);
 
-  // Load messages + subscribe to Realtime for active channel_key
+  // Single user-level Realtime listener for live messages across all channels
+  useEffect(() => {
+    if (!user?.id) return;
+
+    const rtChannel = supabase
+      .channel(`user-chat-stream-${user.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "INSERT",
+          schema: "public",
+          table: "messages",
+        },
+        (payload) => {
+          const incoming = payload.new;
+          if (!incoming?.channel_key) return;
+
+          // Ignore channels not in this user's loaded channel list
+          if (!channelKeysRef.current.has(incoming.channel_key)) return;
+
+          if (incoming.channel_key === selectedKeyRef.current) {
+            setMessages((prev) => {
+              if (prev.some((m) => m.id === incoming.id)) return prev;
+              return [...prev, incoming];
+            });
+            markChannelRead(incoming.channel_key, incoming.created_at);
+          } else if (incoming.sender_id !== user.id) {
+            setRecentMessages((prev) => {
+              if (prev.some((m) => m.id === incoming.id)) return prev;
+              return [
+                {
+                  id: incoming.id,
+                  channel_key: incoming.channel_key,
+                  sender_id: incoming.sender_id,
+                  created_at: incoming.created_at,
+                },
+                ...prev,
+              ];
+            });
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(rtChannel);
+    };
+  }, [user?.id, markChannelRead]);
+
+  // Load messages when switching active channel & mark it read
   useEffect(() => {
     if (!selectedChannel) {
       setMessages([]);
@@ -288,7 +432,6 @@ export default function Chat() {
 
     let cancelled = false;
     setLoadingMessages(true);
-    setError("");
 
     supabase
       .from("messages")
@@ -297,35 +440,21 @@ export default function Chat() {
       .order("created_at", { ascending: true })
       .then(({ data, error: err }) => {
         if (cancelled) return;
-        if (err) setError(err.message);
-        else setMessages(data || []);
+        if (err) {
+          toast.error(err.message || "Could not load messages.", "Load Failed");
+        } else {
+          const rows = data || [];
+          setMessages(rows);
+          const latestIso = rows[rows.length - 1]?.created_at || "";
+          markChannelRead(selectedChannel.key, latestIso);
+        }
         setLoadingMessages(false);
       });
 
-    const rtChannel = supabase
-      .channel(`scoped-chat-${selectedChannel.key}`)
-      .on(
-        "postgres_changes",
-        {
-          event: "INSERT",
-          schema: "public",
-          table: "messages",
-          filter: `channel_key=eq.${selectedChannel.key}`,
-        },
-        (payload) => {
-          setMessages((prev) => {
-            if (prev.some((m) => m.id === payload.new.id)) return prev;
-            return [...prev, payload.new];
-          });
-        }
-      )
-      .subscribe();
-
     return () => {
       cancelled = true;
-      supabase.removeChannel(rtChannel);
     };
-  }, [selectedChannel]);
+  }, [selectedChannel, markChannelRead, toast]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -342,6 +471,7 @@ export default function Chat() {
 
   function handleSelectChannel(channelKey) {
     setSelectedKey(channelKey);
+    markChannelRead(channelKey);
     setMobileShowChat(true);
   }
 
@@ -351,7 +481,6 @@ export default function Chat() {
     if (!content || !selectedChannel || sending) return;
 
     setSending(true);
-    setError("");
     setNewMessage("");
 
     try {
@@ -380,10 +509,11 @@ export default function Chat() {
           if (prev.some((m) => m.id === inserted.id)) return prev;
           return [...prev, inserted];
         });
+        markChannelRead(selectedChannel.key, inserted.created_at);
       }
     } catch (err) {
       setNewMessage(content);
-      setError(err.message || "Message could not be sent.");
+      toast.error(err.message || "Message could not be sent.", "Send Failed");
     } finally {
       setSending(false);
     }
@@ -425,13 +555,6 @@ export default function Chat() {
           Refresh Channels
         </button>
       </div>
-
-      {error && (
-        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
 
       {/* Main Split Chat Layout */}
       <div className="grid lg:grid-cols-12 gap-6 items-stretch">
@@ -512,6 +635,9 @@ export default function Chat() {
                 const isSelected = selectedChannel?.key === ch.key;
                 const badge =
                   TRACK_BADGES[ch.channelType] || TRACK_BADGES.program;
+                const unreadCount = isSelected
+                  ? 0
+                  : unreadByChannel[ch.key] || 0;
 
                 return (
                   <button
@@ -521,6 +647,8 @@ export default function Chat() {
                     className={`w-full text-left p-3.5 rounded-2xl border transition-all space-y-1.5 ${
                       isSelected
                         ? "bg-navy text-cream border-navy shadow-sm"
+                        : unreadCount > 0
+                        ? "bg-gold/10 text-navy border-gold/60 hover:border-gold"
                         : "bg-cream/50 text-navy border-navy/10 hover:border-gold"
                     }`}
                   >
@@ -534,13 +662,21 @@ export default function Chat() {
                       >
                         {badge.label}
                       </span>
-                      <span
-                        className={`text-[10px] font-semibold truncate ${
-                          isSelected ? "text-cream/70" : "text-ink/55"
-                        }`}
-                      >
-                        {ch.meta}
-                      </span>
+
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className={`text-[10px] font-semibold truncate ${
+                            isSelected ? "text-cream/70" : "text-ink/55"
+                          }`}
+                        >
+                          {ch.meta}
+                        </span>
+                        {unreadCount > 0 && (
+                          <span className="inline-flex items-center justify-center min-w-[18px] h-[18px] px-1 rounded-full bg-gold text-navy text-[10px] font-extrabold shrink-0">
+                            {unreadCount > 9 ? "9+" : unreadCount}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <p className="font-bold text-sm leading-snug truncate">

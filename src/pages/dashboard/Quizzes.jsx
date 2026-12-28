@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { Link } from "react-router-dom";
 import {
   Clock,
@@ -16,10 +16,13 @@ import {
   Upload,
   FileSpreadsheet,
   Search,
-  AlertCircle,
+  BarChart3,
+  Users,
+  TrendingUp,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthContext";
+import { useToast } from "../../lib/ToastContext";
 
 const OPTION_LETTERS = ["A", "B", "C", "D"];
 
@@ -116,15 +119,23 @@ function parseCorrectOption(rawValue, options = []) {
   if (val === "D" || val === "OPTION D" || val === "4") return 3;
   if (val === "0") return 0;
 
-  // Fallback: match exact text of one of the 4 options
   const matchedIdx = options.findIndex(
     (opt) => String(opt || "").trim().toUpperCase() === val
   );
   return matchedIdx >= 0 ? matchedIdx : null;
 }
 
+function csvEscape(val = "") {
+  const str = String(val ?? "");
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 export default function Quizzes() {
   const { user, profile } = useAuth();
+  const { toast, confirm } = useToast();
   const isStaff = ["tutor", "admin", "super_admin"].includes(profile?.role);
   const isAdmin = ["admin", "super_admin"].includes(profile?.role);
 
@@ -132,11 +143,20 @@ export default function Quizzes() {
   const [attempts, setAttempts] = useState([]);
   const [subjectBank, setSubjectBank] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [errorMsg, setErrorMsg] = useState("");
+  const [deletingQuizId, setDeletingQuizId] = useState(null);
+
+  // Staff lobby tab: quizzes | scoreboard
+  const [staffTab, setStaffTab] = useState("quizzes");
 
   // Lobby filter state
   const [searchTerm, setSearchTerm] = useState("");
   const [subjectFilter, setSubjectFilter] = useState("All");
+
+  // Scoreboard filter state
+  const [boardQuizFilter, setBoardQuizFilter] = useState("all");
+  const [boardSubjectFilter, setBoardSubjectFilter] = useState("All");
+  const [boardTierFilter, setBoardTierFilter] = useState("all"); // all | passed | review
+  const [boardSearch, setBoardSearch] = useState("");
 
   // Active CBT session state
   const [activeQuiz, setActiveQuiz] = useState(null);
@@ -151,7 +171,6 @@ export default function Quizzes() {
   // Tutor / Admin quiz builder state
   const [showBuilder, setShowBuilder] = useState(false);
   const [savingQuiz, setSavingQuiz] = useState(false);
-  const [csvFeedback, setCsvFeedback] = useState({ type: "", text: "" });
   const fileInputRef = useRef(null);
   const [newQuiz, setNewQuiz] = useState({
     title: "",
@@ -161,26 +180,31 @@ export default function Quizzes() {
     questions: [createBlankQuestion()],
   });
 
-  async function loadQuizzesAndAttempts() {
+  const loadQuizzesAndAttempts = useCallback(async () => {
     setLoading(true);
-    setErrorMsg("");
     try {
+      let attemptsQuery = Promise.resolve({ data: [] });
+      if (user) {
+        const baseAttempts = supabase
+          .from("quiz_attempts")
+          .select("*")
+          .order("completed_at", { ascending: false });
+
+        attemptsQuery = isStaff
+          ? baseAttempts.limit(500)
+          : baseAttempts.eq("student_id", user.id);
+      }
+
       const [
         { data: quizRows, error: quizErr },
-        { data: attemptRows },
+        { data: attemptRows, error: attemptErr },
         { data: subjectRows },
       ] = await Promise.all([
         supabase
           .from("quizzes")
           .select("*, quiz_questions(id)")
           .order("created_at", { ascending: false }),
-        user
-          ? supabase
-              .from("quiz_attempts")
-              .select("*")
-              .eq("student_id", user.id)
-              .order("completed_at", { ascending: false })
-          : Promise.resolve({ data: [] }),
+        attemptsQuery,
         supabase
           .from("subjects")
           .select("id, name, category")
@@ -189,6 +213,7 @@ export default function Quizzes() {
       ]);
 
       if (quizErr) throw quizErr;
+      if (attemptErr) throw attemptErr;
 
       const activeSubjects = subjectRows || [];
       setQuizzes(quizRows || []);
@@ -200,18 +225,32 @@ export default function Quizzes() {
         subject: prev.subject || activeSubjects[0]?.name || "",
       }));
     } catch (err) {
-      setErrorMsg(
+      toast.error(
         err.message ||
-          "Could not load quizzes. Confirm the quiz tables exist in Supabase."
+          "Could not load quizzes. Confirm the quiz tables exist in Supabase.",
+        "Load Failed"
       );
     } finally {
       setLoading(false);
     }
-  }
+  }, [user, isStaff, toast]);
 
   useEffect(() => {
     loadQuizzesAndAttempts();
-  }, [user]);
+  }, [loadQuizzesAndAttempts]);
+
+  const quizzesById = useMemo(() => {
+    const map = {};
+    quizzes.forEach((q) => {
+      map[q.id] = q;
+    });
+    return map;
+  }, [quizzes]);
+
+  const myAttempts = useMemo(() => {
+    if (!user) return [];
+    return attempts.filter((a) => a.student_id === user.id);
+  }, [attempts, user]);
 
   // Lobby filter options (merge Subject Bank + any existing quiz subjects)
   const lobbySubjects = useMemo(() => {
@@ -240,8 +279,74 @@ export default function Quizzes() {
     });
   }, [quizzes, searchTerm, subjectFilter]);
 
+  // Enriched attempts for the Staff CBT Scoreboard
+  const enrichedAttempts = useMemo(() => {
+    return attempts.map((att) => {
+      const quiz = quizzesById[att.quiz_id] || null;
+      const total = Math.max(1, Number(att.total_questions) || 1);
+      const score = Number(att.score) || 0;
+      const pct = Math.round((score / total) * 100);
+      return {
+        ...att,
+        _quizTitle: quiz?.title || "CBT Practice Test",
+        _subject: quiz?.subject || "General",
+        _examType: quiz?.exam_type || "",
+        _studentName:
+          att.student_name ||
+          att.student_email?.split("@")[0] ||
+          `Student (${String(att.student_id || "").slice(0, 6)})`,
+        _studentEmail: att.student_email || "",
+        _pct: pct,
+        _passed: pct >= 70,
+      };
+    });
+  }, [attempts, quizzesById]);
+
+  const filteredScoreboard = useMemo(() => {
+    const term = boardSearch.trim().toLowerCase();
+    return enrichedAttempts.filter((row) => {
+      const matchesQuiz =
+        boardQuizFilter === "all" || row.quiz_id === boardQuizFilter;
+      const matchesSubject =
+        boardSubjectFilter === "All" ||
+        row._subject.toLowerCase() === boardSubjectFilter.toLowerCase();
+      const matchesTier =
+        boardTierFilter === "all" ||
+        (boardTierFilter === "passed" ? row._passed : !row._passed);
+      const matchesSearch =
+        !term ||
+        row._studentName.toLowerCase().includes(term) ||
+        row._studentEmail.toLowerCase().includes(term) ||
+        row._quizTitle.toLowerCase().includes(term) ||
+        row._subject.toLowerCase().includes(term);
+
+      return matchesQuiz && matchesSubject && matchesTier && matchesSearch;
+    });
+  }, [
+    enrichedAttempts,
+    boardQuizFilter,
+    boardSubjectFilter,
+    boardTierFilter,
+    boardSearch,
+  ]);
+
+  const scoreboardStats = useMemo(() => {
+    const count = filteredScoreboard.length;
+    if (count === 0) {
+      return { total: 0, uniqueStudents: 0, avgPct: 0, passRate: 0 };
+    }
+    const uniqueStudents = new Set(
+      filteredScoreboard.map((r) => r.student_id)
+    ).size;
+    const avgPct = Math.round(
+      filteredScoreboard.reduce((sum, r) => sum + r._pct, 0) / count
+    );
+    const passedCount = filteredScoreboard.filter((r) => r._passed).length;
+    const passRate = Math.round((passedCount / count) * 100);
+    return { total: count, uniqueStudents, avgPct, passRate };
+  }, [filteredScoreboard]);
+
   async function startQuiz(quiz) {
-    setErrorMsg("");
     const { data, error } = await supabase
       .from("quiz_questions")
       .select("*")
@@ -249,7 +354,7 @@ export default function Quizzes() {
       .order("sort_order", { ascending: true });
 
     if (error || !data || data.length === 0) {
-      setErrorMsg("This quiz has no questions yet.");
+      toast.warning("This quiz has no questions yet.", "Cannot Start");
       return;
     }
 
@@ -277,14 +382,29 @@ export default function Quizzes() {
     const percentage = total > 0 ? Math.round((score / total) * 100) : 0;
 
     if (user) {
-      await supabase.from("quiz_attempts").insert({
+      const { error: saveErr } = await supabase.from("quiz_attempts").insert({
         quiz_id: activeQuiz.id,
         student_id: user.id,
+        student_name:
+          profile?.full_name || user.email?.split("@")[0] || "Student",
+        student_email: profile?.email || user.email || null,
         score,
         total_questions: total,
         answers,
       });
-      await loadQuizzesAndAttempts();
+
+      if (saveErr) {
+        toast.error(
+          saveErr.message || "Score graded, but could not save to history.",
+          "Save Warning"
+        );
+      } else {
+        await loadQuizzesAndAttempts();
+        toast.success(
+          `Scored ${score}/${total} (${percentage}%) on ${activeQuiz.title}.`,
+          percentage >= 70 ? "Great Job!" : "Test Submitted"
+        );
+      }
     }
 
     setResult({ score, total, percentage });
@@ -331,24 +451,68 @@ export default function Quizzes() {
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+    toast.info(
+      "Downloaded efficient-tutors-quiz-template.csv. Fill it in Excel or Google Sheets and upload it back here.",
+      "Template Ready"
+    );
+  }
+
+  function handleExportScoreboardCsv() {
+    if (filteredScoreboard.length === 0) {
+      toast.warning("No student attempts to export.", "Nothing to Export");
+      return;
+    }
+
+    const header =
+      "Student Name,Student Email,Quiz Title,Subject,Exam Type,Score,Total Questions,Percentage,Status,Completed At";
+    const lines = filteredScoreboard.map((r) =>
+      [
+        r._studentName,
+        r._studentEmail,
+        r._quizTitle,
+        r._subject,
+        r._examType,
+        r.score,
+        r.total_questions,
+        `${r._pct}%`,
+        r._passed ? "Passed" : "Needs Review",
+        r.completed_at ? new Date(r.completed_at).toLocaleString() : "",
+      ]
+        .map(csvEscape)
+        .join(",")
+    );
+
+    const csv = [header, ...lines].join("\r\n");
+    const blob = new Blob(["\uFEFF" + csv], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `cbt-scoreboard-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    toast.success(
+      `Exported ${filteredScoreboard.length} CBT result rows to CSV.`,
+      "Scoreboard Exported"
+    );
   }
 
   async function handleCsvUpload(e) {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setCsvFeedback({ type: "", text: "" });
-    setErrorMsg("");
-
     try {
       const text = await file.text();
       const rows = parseCsvRows(text);
 
       if (rows.length < 2) {
-        setCsvFeedback({
-          type: "error",
-          text: "The CSV file needs a header row and at least one question row.",
-        });
+        toast.error(
+          "The CSV file needs a header row and at least one question row.",
+          "Invalid CSV"
+        );
         return;
       }
 
@@ -378,10 +542,10 @@ export default function Quizzes() {
         dCol === -1 ||
         ansCol === -1
       ) {
-        setCsvFeedback({
-          type: "error",
-          text: "Missing required CSV columns. Download the template and keep headers: question_text, option_a, option_b, option_c, option_d, correct_option, explanation.",
-        });
+        toast.error(
+          "Missing required CSV columns. Keep headers: question_text, option_a, option_b, option_c, option_d, correct_option, explanation.",
+          "CSV Header Mismatch"
+        );
         return;
       }
 
@@ -414,10 +578,10 @@ export default function Quizzes() {
       }
 
       if (imported.length === 0) {
-        setCsvFeedback({
-          type: "error",
-          text: "No valid questions found in this CSV. Check that every row has a question, 4 options, and a valid correct_option (A, B, C, or D).",
-        });
+        toast.error(
+          "No valid questions found. Verify each row has a question, 4 options, and correct_option (A, B, C, or D).",
+          "Import Empty"
+        );
         return;
       }
 
@@ -435,23 +599,16 @@ export default function Quizzes() {
         };
       });
 
-      setCsvFeedback({
-        type: "success",
-        text: `Imported ${imported.length} ${
+      toast.success(
+        `Imported ${imported.length} ${
           imported.length === 1 ? "question" : "questions"
         } from ${file.name}${
-          skippedCount > 0
-            ? ` (${skippedCount} incomplete ${
-                skippedCount === 1 ? "row" : "rows"
-              } skipped)`
-            : ""
-        }. Review below and click Publish CBT Quiz.`,
-      });
+          skippedCount > 0 ? ` (${skippedCount} incomplete skipped)` : ""
+        }.`,
+        "CSV Imported"
+      );
     } catch (err) {
-      setCsvFeedback({
-        type: "error",
-        text: err.message || "Could not read CSV file.",
-      });
+      toast.error(err.message || "Could not read CSV file.", "Upload Failed");
     } finally {
       if (fileInputRef.current) {
         fileInputRef.current.value = "";
@@ -497,15 +654,16 @@ export default function Quizzes() {
       ...prev,
       questions: [createBlankQuestion()],
     }));
-    setCsvFeedback({ type: "", text: "" });
+    toast.info("Cleared all questions in the builder.", "Reset");
   }
 
   async function handleCreateQuiz(e) {
     e.preventDefault();
     if (!newQuiz.title.trim()) return;
     if (!newQuiz.subject) {
-      setErrorMsg(
-        "Select a subject from the Subject Bank before publishing this quiz."
+      toast.error(
+        "Select a subject from the Subject Bank before publishing.",
+        "Missing Subject"
       );
       return;
     }
@@ -521,12 +679,14 @@ export default function Quizzes() {
       }));
 
     if (validRows.length === 0) {
-      setErrorMsg("Add or upload at least one question before publishing.");
+      toast.error(
+        "Add or upload at least one question before publishing.",
+        "No Questions"
+      );
       return;
     }
 
     setSavingQuiz(true);
-    setErrorMsg("");
 
     try {
       const { data: createdQuiz, error: qErr } = await supabase
@@ -554,8 +714,8 @@ export default function Quizzes() {
         .insert(rowsWithQuizId);
       if (itemsErr) throw itemsErr;
 
+      const createdTitle = createdQuiz.title;
       setShowBuilder(false);
-      setCsvFeedback({ type: "", text: "" });
       setNewQuiz({
         title: "",
         subject: subjectBank[0]?.name || "",
@@ -564,10 +724,44 @@ export default function Quizzes() {
         questions: [createBlankQuestion()],
       });
       await loadQuizzesAndAttempts();
+      toast.success(
+        `Published "${createdTitle}" with ${validRows.length} ${
+          validRows.length === 1 ? "question" : "questions"
+        }.`,
+        "CBT Quiz Published"
+      );
     } catch (err) {
-      setErrorMsg(err.message || "Failed to create quiz.");
+      toast.error(err.message || "Failed to create quiz.", "Publish Failed");
     } finally {
       setSavingQuiz(false);
+    }
+  }
+
+  async function handleDeleteQuiz(quiz) {
+    const ok = await confirm({
+      title: `Delete "${quiz.title}"?`,
+      message:
+        "This permanently deletes the mock quiz, all of its questions, and any student attempts recorded under it.",
+      confirmText: "Delete Quiz",
+      tone: "danger",
+    });
+    if (!ok) return;
+
+    setDeletingQuizId(quiz.id);
+    try {
+      const { error } = await supabase
+        .from("quizzes")
+        .delete()
+        .eq("id", quiz.id);
+      if (error) throw error;
+
+      setQuizzes((prev) => prev.filter((q) => q.id !== quiz.id));
+      setAttempts((prev) => prev.filter((a) => a.quiz_id !== quiz.id));
+      toast.success(`Deleted "${quiz.title}".`, "Quiz Deleted");
+    } catch (err) {
+      toast.error(err.message || "Could not delete quiz.", "Delete Failed");
+    } finally {
+      setDeletingQuizId(null);
     }
   }
 
@@ -837,10 +1031,10 @@ export default function Quizzes() {
   }
 
   // ==========================
-  // VIEW 3: QUIZ LOBBY
+  // VIEW 3: QUIZ LOBBY + STAFF SCOREBOARD
   // ==========================
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-10">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 space-y-8">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div className="space-y-2">
@@ -858,517 +1052,840 @@ export default function Quizzes() {
             CBT Mock Tests &amp; Practice Drills
           </h1>
           <p className="text-sm sm:text-base text-ink/75 max-w-2xl">
-            Practice under real timed exam conditions with instant scoring and
-            step-by-step explanations.
+            {isStaff
+              ? "Build timed CBT assessments in seconds via CSV and track student performance on the live scoreboard."
+              : "Practice under real timed exam conditions with instant scoring and step-by-step explanations."}
           </p>
         </div>
 
         {isStaff && (
-          <button
-            type="button"
-            onClick={() => {
-              setShowBuilder((v) => !v);
-              setCsvFeedback({ type: "", text: "" });
-            }}
-            className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors shrink-0"
-          >
-            <Plus className="w-4 h-4 text-gold" />
-            {showBuilder ? "Close Quiz Builder" : "Create New CBT Quiz"}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="inline-flex p-1 rounded-2xl bg-white border border-navy/15">
+              <button
+                type="button"
+                onClick={() => setStaffTab("quizzes")}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors ${
+                  staffTab === "quizzes"
+                    ? "bg-navy text-cream"
+                    : "text-navy/75 hover:text-navy"
+                }`}
+              >
+                <BookOpen className="w-3.5 h-3.5 text-gold" />
+                Mock Tests ({quizzes.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setStaffTab("scoreboard");
+                  setShowBuilder(false);
+                }}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors ${
+                  staffTab === "scoreboard"
+                    ? "bg-navy text-cream"
+                    : "text-navy/75 hover:text-navy"
+                }`}
+              >
+                <BarChart3 className="w-3.5 h-3.5 text-gold" />
+                Student Scoreboard ({attempts.length})
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setStaffTab("quizzes");
+                setShowBuilder((v) => !v);
+              }}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-navy text-cream text-xs sm:text-sm font-bold hover:bg-navy-light transition-colors"
+            >
+              <Plus className="w-4 h-4 text-gold" />
+              {showBuilder ? "Close Builder" : "New CBT Quiz"}
+            </button>
+          </div>
         )}
       </div>
 
-      {errorMsg && (
-        <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-center gap-2">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
-
-      {/* Tutor/Admin Quiz Builder */}
-      {isStaff && showBuilder && (
-        <form
-          onSubmit={handleCreateQuiz}
-          className="bg-white rounded-3xl border border-navy/15 p-6 sm:p-8 shadow-sm space-y-6"
-        >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <div>
-              <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                Staff Assessment Builder
-              </span>
-              <h2 className="text-xl font-bold text-navy">
-                Create New CBT Mock Quiz
-              </h2>
-            </div>
-            <span className="px-3 py-1 rounded-full bg-cream border border-navy/10 text-xs font-bold text-navy self-start sm:self-auto">
-              {newQuiz.questions.length}{" "}
-              {newQuiz.questions.length === 1 ? "Question" : "Questions"} Loaded
-            </span>
-          </div>
-
-          {subjectBank.length === 0 && (
-            <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-3">
-              <span>
-                No active subjects found in the <strong>Subject Bank</strong>.
-                Add subjects first so you can assign this quiz to a subject.
-              </span>
-              {isAdmin && (
-                <Link
-                  to="/dashboard/admin"
-                  className="px-3.5 py-1.5 rounded-xl bg-navy text-cream text-xs font-bold shrink-0"
-                >
-                  Open Subject Bank
-                </Link>
-              )}
-            </div>
-          )}
-
-          {/* Quiz Metadata */}
-          <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="sm:col-span-2 lg:col-span-1">
-              <label className="block text-xs font-bold text-navy mb-1">
-                Quiz Title *
-              </label>
-              <input
-                type="text"
-                required
-                value={newQuiz.title}
-                onChange={(e) =>
-                  setNewQuiz({ ...newQuiz, title: e.target.value })
-                }
-                placeholder="e.g. UTME Physics Motion Drill"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
-              />
+      {/* ================= STAFF STUDENT SCOREBOARD TAB ================= */}
+      {isStaff && staffTab === "scoreboard" ? (
+        <div className="space-y-6">
+          {/* KPI Summary Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
+              <div>
+                <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                  Attempts Shown
+                </p>
+                <p className="text-2xl font-bold text-navy mt-1">
+                  {scoreboardStats.total}
+                </p>
+              </div>
+              <BarChart3 className="w-6 h-6 text-gold" />
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-navy mb-1">
-                Subject (From Subject Bank) *
-              </label>
-              <select
-                required
-                value={newQuiz.subject}
-                onChange={(e) =>
-                  setNewQuiz({ ...newQuiz, subject: e.target.value })
-                }
-                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
-              >
-                <option value="">Select subject...</option>
-                {subjectBank.map((subj) => (
-                  <option key={subj.id} value={subj.name}>
-                    {subj.name} ({subj.category || "General"})
-                  </option>
-                ))}
-              </select>
+            <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
+              <div>
+                <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                  Unique Students
+                </p>
+                <p className="text-2xl font-bold text-navy mt-1">
+                  {scoreboardStats.uniqueStudents}
+                </p>
+              </div>
+              <Users className="w-6 h-6 text-gold" />
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-navy mb-1">
-                Exam Type
-              </label>
-              <select
-                value={newQuiz.exam_type}
-                onChange={(e) =>
-                  setNewQuiz({ ...newQuiz, exam_type: e.target.value })
-                }
-                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm focus:outline-none focus:border-gold"
-              >
-                {EXAM_TYPES.map((exam) => (
-                  <option key={exam} value={exam}>
-                    {exam}
-                  </option>
-                ))}
-              </select>
+            <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
+              <div>
+                <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                  Average Score
+                </p>
+                <p className="text-2xl font-bold text-navy mt-1">
+                  {scoreboardStats.total > 0 ? `${scoreboardStats.avgPct}%` : "—"}
+                </p>
+              </div>
+              <TrendingUp className="w-6 h-6 text-gold" />
             </div>
 
-            <div>
-              <label className="block text-xs font-bold text-navy mb-1">
-                Duration (mins)
-              </label>
-              <input
-                type="number"
-                min="1"
-                max="180"
-                value={newQuiz.duration_minutes}
-                onChange={(e) =>
-                  setNewQuiz({ ...newQuiz, duration_minutes: e.target.value })
-                }
-                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm font-semibold focus:outline-none focus:border-gold"
-              />
+            <div className="p-5 rounded-2xl bg-white border border-navy/10 shadow-sm flex items-center justify-between">
+              <div>
+                <p className="text-[11px] uppercase tracking-wider font-bold text-navy/60">
+                  Pass Rate (70%+)
+                </p>
+                <p className="text-2xl font-bold text-emerald-700 mt-1">
+                  {scoreboardStats.total > 0
+                    ? `${scoreboardStats.passRate}%`
+                    : "—"}
+                </p>
+              </div>
+              <Award className="w-6 h-6 text-emerald-600" />
             </div>
           </div>
 
-          {/* Bulk CSV Template Download & Upload Panel */}
-          <div className="p-5 rounded-2xl bg-cream/80 border border-gold/40 space-y-3">
-            <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-navy text-gold flex items-center justify-center shrink-0">
-                  <FileSpreadsheet className="w-5 h-5" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-bold text-navy">
-                    Bulk Upload Questions via CSV
-                  </h3>
-                  <p className="text-xs text-ink/75 mt-0.5 leading-relaxed">
-                    Download the CSV template, fill in your questions in Excel
-                    or Google Sheets (use{" "}
-                    <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
-                      A
-                    </code>
-                    ,{" "}
-                    <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
-                      B
-                    </code>
-                    ,{" "}
-                    <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
-                      C
-                    </code>{" "}
-                    or{" "}
-                    <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
-                      D
-                    </code>{" "}
-                    for{" "}
-                    <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
-                      correct_option
-                    </code>
-                    ), then upload it here.
-                  </p>
-                </div>
+          {/* Filters + Export */}
+          <div className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-7 shadow-sm space-y-5">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div>
+                <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                  {isAdmin ? "Platform-Wide CBT Results" : "Assigned Students CBT Results"}
+                </span>
+                <h2 className="text-xl font-bold text-navy mt-0.5">
+                  Student CBT Scoreboard
+                </h2>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleDownloadCsvTemplate}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-navy/15 text-navy text-xs font-bold hover:border-gold transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5 text-gold" /> Download CSV
-                  Template
-                </button>
-
-                <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light transition-colors cursor-pointer">
-                  <Upload className="w-3.5 h-3.5 text-gold" /> Upload CSV File
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept=".csv,text/csv"
-                    onChange={handleCsvUpload}
-                    className="hidden"
-                  />
-                </label>
-              </div>
+              <button
+                type="button"
+                onClick={handleExportScoreboardCsv}
+                disabled={filteredScoreboard.length === 0}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light disabled:opacity-45 self-start lg:self-auto"
+              >
+                <Download className="w-3.5 h-3.5 text-gold" /> Export Results CSV
+              </button>
             </div>
 
-            {csvFeedback.text && (
-              <div
-                className={`p-3 rounded-xl border text-xs font-medium flex items-center gap-2 ${
-                  csvFeedback.type === "error"
-                    ? "bg-rose-50 border-rose-200 text-rose-800"
-                    : "bg-emerald-50 border-emerald-200 text-emerald-800"
-                }`}
+            <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div className="relative">
+                <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={boardSearch}
+                  onChange={(e) => setBoardSearch(e.target.value)}
+                  placeholder="Search student or quiz..."
+                  className="w-full pl-10 pr-3 py-2 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
+                />
+              </div>
+
+              <select
+                value={boardQuizFilter}
+                onChange={(e) => setBoardQuizFilter(e.target.value)}
+                className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
               >
-                {csvFeedback.type === "error" ? (
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                ) : (
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                )}
-                <span>{csvFeedback.text}</span>
+                <option value="all">All Mock Tests</option>
+                {quizzes.map((q) => (
+                  <option key={q.id} value={q.id}>
+                    {q.title}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={boardSubjectFilter}
+                onChange={(e) => setBoardSubjectFilter(e.target.value)}
+                className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+              >
+                {lobbySubjects.map((s) => (
+                  <option key={s} value={s}>
+                    {s === "All" ? "All Subjects" : s}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={boardTierFilter}
+                onChange={(e) => setBoardTierFilter(e.target.value)}
+                className="px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+              >
+                <option value="all">All Scores</option>
+                <option value="passed">Passed (70% &amp; above)</option>
+                <option value="review">Needs Review (Below 70%)</option>
+              </select>
+            </div>
+
+            {loading ? (
+              <div className="py-10 text-center text-sm text-navy/60">
+                Loading student results...
+              </div>
+            ) : filteredScoreboard.length === 0 ? (
+              <div className="py-12 text-center bg-cream/50 rounded-2xl border border-navy/10 space-y-2">
+                <Award className="w-9 h-9 text-gold mx-auto" />
+                <p className="text-sm font-bold text-navy">
+                  {attempts.length === 0
+                    ? "No student CBT attempts recorded yet."
+                    : "No attempts match your current filters."}
+                </p>
+                <p className="text-xs text-ink/70 max-w-md mx-auto">
+                  {attempts.length === 0
+                    ? "Scores appear here automatically as soon as your students complete any CBT mock test."
+                    : "Try clearing your search or switching quiz/subject filters."}
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
+                      <th className="py-3 pr-4">Student</th>
+                      <th className="py-3 pr-4">Mock Test &amp; Subject</th>
+                      <th className="py-3 pr-4">Score</th>
+                      <th className="py-3 pr-4">Status</th>
+                      <th className="py-3 text-right">Completed</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-navy/5">
+                    {filteredScoreboard.map((row) => {
+                      const pctBadge =
+                        row._pct >= 70
+                          ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                          : row._pct >= 50
+                          ? "bg-amber-50 text-amber-900 border-amber-200"
+                          : "bg-rose-50 text-rose-700 border-rose-200";
+
+                      return (
+                        <tr key={row.id} className="hover:bg-cream/40">
+                          <td className="py-3.5 pr-4">
+                            <p className="font-bold text-navy">
+                              {row._studentName}
+                            </p>
+                            {row._studentEmail && (
+                              <p className="text-xs text-ink/65">
+                                {row._studentEmail}
+                              </p>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 pr-4">
+                            <p className="font-semibold text-navy">
+                              {row._quizTitle}
+                            </p>
+                            <p className="text-xs text-gold font-semibold">
+                              {row._subject}
+                              {row._examType ? ` • ${row._examType}` : ""}
+                            </p>
+                          </td>
+
+                          <td className="py-3.5 pr-4">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-navy">
+                                {row.score}/{row.total_questions}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-xs font-bold border ${pctBadge}`}
+                              >
+                                {row._pct}%
+                              </span>
+                            </div>
+                          </td>
+
+                          <td className="py-3.5 pr-4">
+                            {row._passed ? (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-700">
+                                <CheckCircle2 className="w-3.5 h-3.5" /> Passed
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-xs font-bold text-rose-700">
+                                <XCircle className="w-3.5 h-3.5" /> Needs Review
+                              </span>
+                            )}
+                          </td>
+
+                          <td className="py-3.5 text-right text-xs text-ink/65 whitespace-nowrap">
+                            {row.completed_at
+                              ? new Date(row.completed_at).toLocaleString([], {
+                                  month: "short",
+                                  day: "numeric",
+                                  hour: "numeric",
+                                  minute: "2-digit",
+                                })
+                              : "—"}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
-
-          {/* Questions Editor List */}
-          <div className="space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-bold uppercase tracking-wider text-navy/70">
-                Questions ({newQuiz.questions.length})
-              </p>
-              {newQuiz.questions.length > 1 && (
-                <button
-                  type="button"
-                  onClick={clearAllBuilderQuestions}
-                  className="text-xs font-semibold text-rose-600 hover:underline"
-                >
-                  Reset Questions
-                </button>
-              )}
-            </div>
-
-            {newQuiz.questions.map((q, qIdx) => (
-              <div
-                key={qIdx}
-                className="p-5 rounded-2xl bg-cream/60 border border-navy/10 space-y-3"
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold uppercase tracking-wider text-navy">
-                    Question {qIdx + 1}
+        </div>
+      ) : (
+        <>
+          {/* Tutor/Admin Quiz Builder */}
+          {isStaff && showBuilder && (
+            <form
+              onSubmit={handleCreateQuiz}
+              className="bg-white rounded-3xl border border-navy/15 p-6 sm:p-8 shadow-sm space-y-6"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                    Staff Assessment Builder
                   </span>
+                  <h2 className="text-xl font-bold text-navy">
+                    Create New CBT Mock Quiz
+                  </h2>
+                </div>
+                <span className="px-3 py-1 rounded-full bg-cream border border-navy/10 text-xs font-bold text-navy self-start sm:self-auto">
+                  {newQuiz.questions.length}{" "}
+                  {newQuiz.questions.length === 1 ? "Question" : "Questions"}{" "}
+                  Loaded
+                </span>
+              </div>
+
+              {subjectBank.length === 0 && (
+                <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-amber-900 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-3">
+                  <span>
+                    No active subjects found in the{" "}
+                    <strong>Subject Bank</strong>. Add subjects first so you can
+                    assign this quiz to a subject.
+                  </span>
+                  {isAdmin && (
+                    <Link
+                      to="/dashboard/admin"
+                      className="px-3.5 py-1.5 rounded-xl bg-navy text-cream text-xs font-bold shrink-0"
+                    >
+                      Open Subject Bank
+                    </Link>
+                  )}
+                </div>
+              )}
+
+              {/* Quiz Metadata */}
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="sm:col-span-2 lg:col-span-1">
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Quiz Title *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newQuiz.title}
+                    onChange={(e) =>
+                      setNewQuiz({ ...newQuiz, title: e.target.value })
+                    }
+                    placeholder="e.g. UTME Physics Motion Drill"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Subject (From Subject Bank) *
+                  </label>
+                  <select
+                    required
+                    value={newQuiz.subject}
+                    onChange={(e) =>
+                      setNewQuiz({ ...newQuiz, subject: e.target.value })
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-semibold text-navy focus:outline-none focus:border-gold"
+                  >
+                    <option value="">Select subject...</option>
+                    {subjectBank.map((subj) => (
+                      <option key={subj.id} value={subj.name}>
+                        {subj.name} ({subj.category || "General"})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Exam Type
+                  </label>
+                  <select
+                    value={newQuiz.exam_type}
+                    onChange={(e) =>
+                      setNewQuiz({ ...newQuiz, exam_type: e.target.value })
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm focus:outline-none focus:border-gold"
+                  >
+                    {EXAM_TYPES.map((exam) => (
+                      <option key={exam} value={exam}>
+                        {exam}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Duration (mins)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="180"
+                    value={newQuiz.duration_minutes}
+                    onChange={(e) =>
+                      setNewQuiz({
+                        ...newQuiz,
+                        duration_minutes: e.target.value,
+                      })
+                    }
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 text-sm font-semibold focus:outline-none focus:border-gold"
+                  />
+                </div>
+              </div>
+
+              {/* Bulk CSV Template Download & Upload Panel */}
+              <div className="p-5 rounded-2xl bg-cream/80 border border-gold/40 space-y-3">
+                <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-navy text-gold flex items-center justify-center shrink-0">
+                      <FileSpreadsheet className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-bold text-navy">
+                        Bulk Upload Questions via CSV
+                      </h3>
+                      <p className="text-xs text-ink/75 mt-0.5 leading-relaxed">
+                        Download the CSV template, fill in your questions in
+                        Excel or Google Sheets (use{" "}
+                        <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
+                          A
+                        </code>
+                        ,{" "}
+                        <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
+                          B
+                        </code>
+                        ,{" "}
+                        <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
+                          C
+                        </code>{" "}
+                        or{" "}
+                        <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
+                          D
+                        </code>{" "}
+                        for{" "}
+                        <code className="px-1 py-0.5 rounded bg-white border border-navy/10 font-mono text-[11px]">
+                          correct_option
+                        </code>
+                        ), then upload it here.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleDownloadCsvTemplate}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-white border border-navy/15 text-navy text-xs font-bold hover:border-gold transition-colors"
+                    >
+                      <Download className="w-3.5 h-3.5 text-gold" /> Download
+                      CSV Template
+                    </button>
+
+                    <label className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light transition-colors cursor-pointer">
+                      <Upload className="w-3.5 h-3.5 text-gold" /> Upload CSV
+                      File
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept=".csv,text/csv"
+                        onChange={handleCsvUpload}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              {/* Questions Editor List */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-bold uppercase tracking-wider text-navy/70">
+                    Questions ({newQuiz.questions.length})
+                  </p>
                   {newQuiz.questions.length > 1 && (
                     <button
                       type="button"
-                      onClick={() => removeBuilderQuestion(qIdx)}
-                      className="text-xs text-rose-600 inline-flex items-center gap-1 font-semibold"
+                      onClick={clearAllBuilderQuestions}
+                      className="text-xs font-semibold text-rose-600 hover:underline"
                     >
-                      <Trash2 className="w-3.5 h-3.5" /> Remove
+                      Reset Questions
                     </button>
                   )}
                 </div>
 
-                <input
-                  type="text"
-                  required
-                  value={q.question_text}
-                  onChange={(e) =>
-                    updateBuilderQuestion(qIdx, "question_text", e.target.value)
-                  }
-                  placeholder="Enter question text..."
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm"
-                />
+                {newQuiz.questions.map((q, qIdx) => (
+                  <div
+                    key={qIdx}
+                    className="p-5 rounded-2xl bg-cream/60 border border-navy/10 space-y-3"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold uppercase tracking-wider text-navy">
+                        Question {qIdx + 1}
+                      </span>
+                      {newQuiz.questions.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => removeBuilderQuestion(qIdx)}
+                          className="text-xs text-rose-600 inline-flex items-center gap-1 font-semibold"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> Remove
+                        </button>
+                      )}
+                    </div>
 
-                <div className="grid sm:grid-cols-2 gap-3">
-                  {q.options.map((opt, optIdx) => (
                     <input
-                      key={optIdx}
                       type="text"
                       required
-                      value={opt}
-                      onChange={(e) =>
-                        updateBuilderOption(qIdx, optIdx, e.target.value)
-                      }
-                      placeholder={`Option ${OPTION_LETTERS[optIdx]}`}
-                      className="w-full px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm"
-                    />
-                  ))}
-                </div>
-
-                <div className="grid sm:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-bold text-navy mb-1">
-                      Correct Option
-                    </label>
-                    <select
-                      value={q.correct_index}
+                      value={q.question_text}
                       onChange={(e) =>
                         updateBuilderQuestion(
                           qIdx,
-                          "correct_index",
-                          Number(e.target.value)
-                        )
-                      }
-                      className="w-full px-3 py-2 rounded-xl border border-navy/15 bg-white text-sm"
-                    >
-                      {OPTION_LETTERS.map((letter, idx) => (
-                        <option key={letter} value={idx}>
-                          Option {letter}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-xs font-bold text-navy mb-1">
-                      Short Explanation (shown after test)
-                    </label>
-                    <input
-                      type="text"
-                      value={q.explanation}
-                      onChange={(e) =>
-                        updateBuilderQuestion(
-                          qIdx,
-                          "explanation",
+                          "question_text",
                           e.target.value
                         )
                       }
-                      placeholder="Brief step-by-step explanation..."
-                      className="w-full px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm"
+                      placeholder="Enter question text..."
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm"
                     />
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
-            <button
-              type="button"
-              onClick={addBuilderQuestion}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-navy/20 text-xs font-bold text-navy hover:border-gold"
-            >
-              <Plus className="w-4 h-4" /> Add Question Manually
-            </button>
-
-            <button
-              type="submit"
-              disabled={savingQuiz || subjectBank.length === 0}
-              className="px-6 py-2.5 rounded-xl bg-gold text-navy text-sm font-bold hover:bg-gold-light disabled:opacity-50"
-            >
-              {savingQuiz
-                ? "Publishing..."
-                : `Publish CBT Quiz (${newQuiz.questions.length} ${
-                    newQuiz.questions.length === 1 ? "Question" : "Questions"
-                  })`}
-            </button>
-          </div>
-        </form>
-      )}
-
-      {/* Search & Subject Filter Bar */}
-      {quizzes.length > 0 && (
-        <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
-          <div className="relative flex-1 max-w-md">
-            <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder="Search quiz title, subject, or exam..."
-              className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-navy/15 bg-white text-sm focus:outline-none focus:border-gold"
-            />
-          </div>
-
-          <div className="flex gap-1.5 overflow-x-auto pb-1">
-            {lobbySubjects.map((subj) => (
-              <button
-                key={subj}
-                type="button"
-                onClick={() => setSubjectFilter(subj)}
-                className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors ${
-                  subjectFilter === subj
-                    ? "bg-navy text-cream"
-                    : "bg-white text-navy border border-navy/15 hover:border-gold"
-                }`}
-              >
-                {subj}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Available Quizzes Grid */}
-      {loading ? (
-        <div className="p-10 text-center text-sm text-navy/60">
-          Loading CBT Mock Tests...
-        </div>
-      ) : filteredQuizzes.length === 0 ? (
-        <div className="p-10 rounded-3xl bg-white border border-navy/10 text-center space-y-2">
-          <BookOpen className="w-8 h-8 text-gold mx-auto" />
-          <p className="font-bold text-navy">
-            {quizzes.length === 0
-              ? "No CBT quizzes published yet."
-              : "No quizzes match your current filter."}
-          </p>
-          <p className="text-sm text-ink/70">
-            {quizzes.length === 0
-              ? isStaff
-                ? "Click Create New CBT Quiz above and upload a CSV template to publish your first test."
-                : "Your tutors are preparing practice drills. Check back shortly."
-              : "Try clearing your search or switching subject filters."}
-          </p>
-        </div>
-      ) : (
-        <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredQuizzes.map((quiz) => {
-            const qCount = quiz.quiz_questions?.length || 0;
-            const userAttempts = attempts.filter((a) => a.quiz_id === quiz.id);
-            const bestPct =
-              userAttempts.length > 0
-                ? Math.max(
-                    ...userAttempts.map((a) =>
-                      Math.round(
-                        (a.score / Math.max(1, a.total_questions)) * 100
-                      )
-                    )
-                  )
-                : null;
-
-            return (
-              <div
-                key={quiz.id}
-                className="p-6 rounded-3xl bg-white border border-navy/10 shadow-sm hover:border-gold/50 transition-all flex flex-col justify-between space-y-5"
-              >
-                <div className="space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="px-3 py-1 rounded-full bg-gold/15 text-navy text-xs font-bold">
-                      {quiz.exam_type}
-                    </span>
-                    <span className="inline-flex items-center gap-1 text-xs font-semibold text-navy/65">
-                      <Clock className="w-3.5 h-3.5 text-gold" />
-                      {quiz.duration_minutes} mins
-                    </span>
-                  </div>
-
-                  <h2 className="text-xl font-bold text-navy leading-snug">
-                    {quiz.title}
-                  </h2>
-
-                  <p className="text-xs sm:text-sm text-ink/75">
-                    Subject:{" "}
-                    <strong className="text-navy">{quiz.subject}</strong> •{" "}
-                    {qCount} {qCount === 1 ? "question" : "questions"}
-                  </p>
-
-                  {bestPct !== null && (
-                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-bold">
-                      <Award className="w-3.5 h-3.5" /> Best Score: {bestPct}%
+                    <div className="grid sm:grid-cols-2 gap-3">
+                      {q.options.map((opt, optIdx) => (
+                        <input
+                          key={optIdx}
+                          type="text"
+                          required
+                          value={opt}
+                          onChange={(e) =>
+                            updateBuilderOption(qIdx, optIdx, e.target.value)
+                          }
+                          placeholder={`Option ${OPTION_LETTERS[optIdx]}`}
+                          className="w-full px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm"
+                        />
+                      ))}
                     </div>
-                  )}
-                </div>
 
+                    <div className="grid sm:grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-bold text-navy mb-1">
+                          Correct Option
+                        </label>
+                        <select
+                          value={q.correct_index}
+                          onChange={(e) =>
+                            updateBuilderQuestion(
+                              qIdx,
+                              "correct_index",
+                              Number(e.target.value)
+                            )
+                          }
+                          className="w-full px-3 py-2 rounded-xl border border-navy/15 bg-white text-sm"
+                        >
+                          {OPTION_LETTERS.map((letter, idx) => (
+                            <option key={letter} value={idx}>
+                              Option {letter}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="sm:col-span-2">
+                        <label className="block text-xs font-bold text-navy mb-1">
+                          Short Explanation (shown after test)
+                        </label>
+                        <input
+                          type="text"
+                          value={q.explanation}
+                          onChange={(e) =>
+                            updateBuilderQuestion(
+                              qIdx,
+                              "explanation",
+                              e.target.value
+                            )
+                          }
+                          placeholder="Brief step-by-step explanation..."
+                          className="w-full px-3.5 py-2 rounded-xl border border-navy/15 bg-white text-sm"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
                 <button
                   type="button"
-                  onClick={() => startQuiz(quiz)}
-                  className="inline-flex items-center justify-center gap-2 w-full py-3 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors"
+                  onClick={addBuilderQuestion}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl border border-navy/20 text-xs font-bold text-navy hover:border-gold"
                 >
-                  <Play className="w-4 h-4 text-gold" /> Start CBT Mock
+                  <Plus className="w-4 h-4" /> Add Question Manually
+                </button>
+
+                <button
+                  type="submit"
+                  disabled={savingQuiz || subjectBank.length === 0}
+                  className="px-6 py-2.5 rounded-xl bg-gold text-navy text-sm font-bold hover:bg-gold-light disabled:opacity-50"
+                >
+                  {savingQuiz
+                    ? "Publishing..."
+                    : `Publish CBT Quiz (${newQuiz.questions.length} ${
+                        newQuiz.questions.length === 1
+                          ? "Question"
+                          : "Questions"
+                      })`}
                 </button>
               </div>
-            );
-          })}
-        </div>
-      )}
+            </form>
+          )}
 
-      {/* Recent Attempts Table */}
-      {attempts.length > 0 && (
-        <div className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-4">
-          <h2 className="text-lg font-bold text-navy">
-            Your Recent CBT Scores
-          </h2>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead>
-                <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
-                  <th className="py-2.5 pr-4">Mock Test</th>
-                  <th className="py-2.5 pr-4">Score</th>
-                  <th className="py-2.5">Date</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-navy/5">
-                {attempts.slice(0, 6).map((att) => {
-                  const matched = quizzes.find((q) => q.id === att.quiz_id);
-                  const pct = Math.round(
-                    (att.score / Math.max(1, att.total_questions)) * 100
-                  );
-                  return (
-                    <tr key={att.id}>
-                      <td className="py-3 pr-4 font-semibold text-navy">
-                        {matched?.title || "CBT Practice Test"}
-                      </td>
-                      <td className="py-3 pr-4">
-                        <span className="font-bold text-navy">
-                          {att.score}/{att.total_questions}
-                        </span>{" "}
-                        <span className="text-xs text-ink/60">({pct}%)</span>
-                      </td>
-                      <td className="py-3 text-xs text-ink/65">
-                        {new Date(att.completed_at).toLocaleDateString()}
-                      </td>
+          {/* Search & Subject Filter Bar */}
+          {quizzes.length > 0 && (
+            <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center justify-between">
+              <div className="relative flex-1 max-w-md">
+                <Search className="w-4 h-4 text-navy/40 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                  placeholder="Search quiz title, subject, or exam..."
+                  className="w-full pl-10 pr-4 py-2.5 rounded-xl border border-navy/15 bg-white text-sm focus:outline-none focus:border-gold"
+                />
+              </div>
+
+              <div className="flex gap-1.5 overflow-x-auto pb-1">
+                {lobbySubjects.map((subj) => (
+                  <button
+                    key={subj}
+                    type="button"
+                    onClick={() => setSubjectFilter(subj)}
+                    className={`shrink-0 px-3.5 py-2 rounded-xl text-xs font-bold transition-colors ${
+                      subjectFilter === subj
+                        ? "bg-navy text-cream"
+                        : "bg-white text-navy border border-navy/15 hover:border-gold"
+                    }`}
+                  >
+                    {subj}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Available Quizzes Grid */}
+          {loading ? (
+            <div className="p-10 text-center text-sm text-navy/60">
+              Loading CBT Mock Tests...
+            </div>
+          ) : filteredQuizzes.length === 0 ? (
+            <div className="p-10 rounded-3xl bg-white border border-navy/10 text-center space-y-2">
+              <BookOpen className="w-8 h-8 text-gold mx-auto" />
+              <p className="font-bold text-navy">
+                {quizzes.length === 0
+                  ? "No CBT quizzes published yet."
+                  : "No quizzes match your current filter."}
+              </p>
+              <p className="text-sm text-ink/70">
+                {quizzes.length === 0
+                  ? isStaff
+                    ? "Click New CBT Quiz above and upload a CSV template to publish your first test."
+                    : "Your tutors are preparing practice drills. Check back shortly."
+                  : "Try clearing your search or switching subject filters."}
+              </p>
+            </div>
+          ) : (
+            <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {filteredQuizzes.map((quiz) => {
+                const qCount = quiz.quiz_questions?.length || 0;
+                const userAttempts = myAttempts.filter(
+                  (a) => a.quiz_id === quiz.id
+                );
+                const bestPct =
+                  userAttempts.length > 0
+                    ? Math.max(
+                        ...userAttempts.map((a) =>
+                          Math.round(
+                            (a.score / Math.max(1, a.total_questions)) * 100
+                          )
+                        )
+                      )
+                    : null;
+
+                const quizAllAttempts = isStaff
+                  ? enrichedAttempts.filter((a) => a.quiz_id === quiz.id)
+                  : [];
+                const quizAvgPct =
+                  quizAllAttempts.length > 0
+                    ? Math.round(
+                        quizAllAttempts.reduce((s, a) => s + a._pct, 0) /
+                          quizAllAttempts.length
+                      )
+                    : null;
+                const canDelete = isAdmin || quiz.created_by === user?.id;
+
+                return (
+                  <div
+                    key={quiz.id}
+                    className="p-6 rounded-3xl bg-white border border-navy/10 shadow-sm hover:border-gold/50 transition-all flex flex-col justify-between space-y-5"
+                  >
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="px-3 py-1 rounded-full bg-gold/15 text-navy text-xs font-bold">
+                          {quiz.exam_type}
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-xs font-semibold text-navy/65">
+                          <Clock className="w-3.5 h-3.5 text-gold" />
+                          {quiz.duration_minutes} mins
+                        </span>
+                      </div>
+
+                      <h2 className="text-xl font-bold text-navy leading-snug">
+                        {quiz.title}
+                      </h2>
+
+                      <p className="text-xs sm:text-sm text-ink/75">
+                        Subject:{" "}
+                        <strong className="text-navy">{quiz.subject}</strong> •{" "}
+                        {qCount} {qCount === 1 ? "question" : "questions"}
+                      </p>
+
+                      {!isStaff && bestPct !== null && (
+                        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-50 text-emerald-700 text-xs font-bold">
+                          <Award className="w-3.5 h-3.5" /> Best Score:{" "}
+                          {bestPct}%
+                        </div>
+                      )}
+
+                      {isStaff && (
+                        <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-cream border border-navy/10 text-xs font-bold text-navy">
+                            <Users className="w-3.5 h-3.5 text-gold" />
+                            {quizAllAttempts.length}{" "}
+                            {quizAllAttempts.length === 1
+                              ? "attempt"
+                              : "attempts"}
+                          </span>
+                          {quizAvgPct !== null && (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-800 text-xs font-bold">
+                              Avg: {quizAvgPct}%
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() => startQuiz(quiz)}
+                        className="inline-flex items-center justify-center gap-2 w-full py-3 rounded-xl bg-navy text-cream text-sm font-bold hover:bg-navy-light transition-colors"
+                      >
+                        <Play className="w-4 h-4 text-gold" />
+                        {isStaff ? "Preview CBT Mock" : "Start CBT Mock"}
+                      </button>
+
+                      {isStaff && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setBoardQuizFilter(quiz.id);
+                              setBoardSubjectFilter("All");
+                              setStaffTab("scoreboard");
+                            }}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-cream border border-navy/10 text-navy text-xs font-bold hover:border-gold"
+                          >
+                            <BarChart3 className="w-3.5 h-3.5 text-gold" /> View
+                            Results
+                          </button>
+
+                          {canDelete && (
+                            <button
+                              type="button"
+                              disabled={deletingQuizId === quiz.id}
+                              onClick={() => handleDeleteQuiz(quiz)}
+                              className="p-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 disabled:opacity-50"
+                              title="Delete quiz"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Student Recent Attempts Table */}
+          {!isStaff && myAttempts.length > 0 && (
+            <div className="bg-white rounded-3xl border border-navy/10 p-6 sm:p-8 shadow-sm space-y-4">
+              <h2 className="text-lg font-bold text-navy">
+                Your Recent CBT Scores
+              </h2>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
+                      <th className="py-2.5 pr-4">Mock Test</th>
+                      <th className="py-2.5 pr-4">Score</th>
+                      <th className="py-2.5">Date</th>
                     </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
+                  </thead>
+                  <tbody className="divide-y divide-navy/5">
+                    {myAttempts.slice(0, 6).map((att) => {
+                      const matched = quizzesById[att.quiz_id];
+                      const pct = Math.round(
+                        (att.score / Math.max(1, att.total_questions)) * 100
+                      );
+                      return (
+                        <tr key={att.id}>
+                          <td className="py-3 pr-4 font-semibold text-navy">
+                            {matched?.title || "CBT Practice Test"}
+                          </td>
+                          <td className="py-3 pr-4">
+                            <span className="font-bold text-navy">
+                              {att.score}/{att.total_questions}
+                            </span>{" "}
+                            <span className="text-xs text-ink/60">
+                              ({pct}%)
+                            </span>
+                          </td>
+                          <td className="py-3 text-xs text-ink/65">
+                            {new Date(att.completed_at).toLocaleDateString()}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
