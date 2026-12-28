@@ -24,6 +24,7 @@ import Dashboard from "./pages/dashboard/Dashboard";
 import StudyPlanSetup from "./pages/dashboard/StudyPlanSetup";
 import Programs from "./pages/dashboard/Programs";
 import Invoices from "./pages/dashboard/Invoices";
+import Profile from "./pages/dashboard/Profile";
 import Quizzes from "./pages/dashboard/Quizzes";
 import SuperAdmin from "./pages/dashboard/SuperAdmin";
 import LiveClasses from "./pages/dashboard/LiveClasses";
@@ -74,6 +75,14 @@ export default function App() {
                   element={
                     <ProtectedRoute>
                       <Dashboard />
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/profile"
+                  element={
+                    <ProtectedRoute>
+                      <Profile />
                     </ProtectedRoute>
                   }
                 />

@@ -14,11 +14,13 @@ import {
   MessageSquare,
   LogOut,
   Globe,
+  Settings,
 } from "lucide-react";
 import { useAuth } from "../lib/AuthContext";
 import { supabase } from "../lib/supabase";
 import { SITE } from "../data/siteContent";
 import BrandLogo from "./BrandLogo";
+import UserAvatar from "./UserAvatar";
 
 const publicLinks = [
   { name: "Home", path: "/", end: true },
@@ -29,15 +31,6 @@ const publicLinks = [
   { name: "Resources", path: "/resources" },
   { name: "Contact", path: "/contact" },
 ];
-
-function getInitials(name, email) {
-  const source = (name || email || "U").trim();
-  const parts = source.split(/\s+/);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
-  }
-  return source.slice(0, 2).toUpperCase();
-}
 
 function getChatReadMap(userId) {
   if (!userId) return {};
@@ -57,6 +50,7 @@ export default function Navbar() {
   const navigate = useNavigate();
 
   const isPortal = Boolean(user && location.pathname.startsWith("/dashboard"));
+  const isProfilePage = location.pathname === "/dashboard/profile";
   const role = profile?.role || "student";
   const isAdmin = ["admin", "super_admin"].includes(role);
   const isTutor = role === "tutor";
@@ -72,7 +66,6 @@ export default function Navbar() {
 
   const displayName =
     profile?.full_name || user?.email?.split("@")[0] || "Account";
-  const initials = getInitials(profile?.full_name, user?.email);
 
   const portalHomePath = isAdmin ? "/dashboard/admin" : "/dashboard";
   const portalCtaLabel = isAdmin
@@ -296,19 +289,34 @@ export default function Navbar() {
                 <Globe className="w-3.5 h-3.5" /> Site
               </Link>
 
-              <div className="flex items-center gap-2 pl-2 pr-3 py-1 rounded-full bg-white border border-navy/10">
-                <span className="w-7 h-7 rounded-full bg-navy text-gold text-xs font-bold flex items-center justify-center">
-                  {initials}
-                </span>
+              <Link
+                to="/dashboard/profile"
+                title="Profile & Account Settings"
+                className={`flex items-center gap-2 pl-1.5 pr-3 py-1 rounded-full border transition-colors ${
+                  isProfilePage
+                    ? "bg-navy text-cream border-navy"
+                    : "bg-white text-navy border-navy/10 hover:border-gold"
+                }`}
+              >
+                <UserAvatar
+                  src={profile?.avatar_url}
+                  name={profile?.full_name}
+                  email={user?.email}
+                  size="sm"
+                />
                 <div className="leading-tight hidden xl:block">
-                  <p className="text-xs font-bold text-navy max-w-[110px] truncate">
+                  <p
+                    className={`text-xs font-bold max-w-[110px] truncate ${
+                      isProfilePage ? "text-cream" : "text-navy"
+                    }`}
+                  >
                     {displayName}
                   </p>
                   <p className="text-[10px] font-semibold text-gold uppercase">
                     {roleLabel}
                   </p>
                 </div>
-              </div>
+              </Link>
 
               <button
                 type="button"
@@ -323,13 +331,14 @@ export default function Navbar() {
           ) : user ? (
             <Link
               to={portalHomePath}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-full bg-navy text-cream text-sm font-semibold hover:bg-navy-light transition-colors shadow-sm"
+              className="inline-flex items-center gap-2 pl-2 pr-4 py-1.5 rounded-full bg-navy text-cream text-sm font-semibold hover:bg-navy-light transition-colors shadow-sm"
             >
-              {isAdmin ? (
-                <Shield className="w-4 h-4 text-gold" />
-              ) : (
-                <LayoutDashboard className="w-4 h-4 text-gold" />
-              )}
+              <UserAvatar
+                src={profile?.avatar_url}
+                name={profile?.full_name}
+                email={user?.email}
+                size="sm"
+              />
               {portalCtaLabel}
             </Link>
           ) : (
@@ -370,20 +379,30 @@ export default function Navbar() {
         <div className="lg:hidden bg-cream border-t border-navy/10 px-4 py-5 space-y-2 shadow-lg">
           {isPortal ? (
             <>
-              {/* Signed-in User Pill */}
-              <div className="flex items-center gap-3 p-3 rounded-2xl bg-white border border-navy/10 mb-3">
-                <span className="w-9 h-9 rounded-full bg-navy text-gold text-xs font-bold flex items-center justify-center shrink-0">
-                  {initials}
-                </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-bold text-navy truncate">
-                    {displayName}
-                  </p>
-                  <p className="text-[11px] font-semibold text-gold uppercase">
-                    {roleLabel} Portal
-                  </p>
+              {/* Clickable Signed-in User Pill -> /dashboard/profile */}
+              <Link
+                to="/dashboard/profile"
+                onClick={() => setOpen(false)}
+                className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-white border border-navy/10 hover:border-gold mb-3 transition-colors"
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <UserAvatar
+                    src={profile?.avatar_url}
+                    name={profile?.full_name}
+                    email={user?.email}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-navy truncate">
+                      {displayName}
+                    </p>
+                    <p className="text-[11px] font-semibold text-gold uppercase">
+                      {roleLabel} • Edit Profile
+                    </p>
+                  </div>
                 </div>
-              </div>
+                <Settings className="w-4 h-4 text-navy/50 shrink-0" />
+              </Link>
 
               {portalLinks.map((item) => {
                 const Icon = item.icon;
@@ -418,6 +437,14 @@ export default function Navbar() {
               })}
 
               <div className="pt-3 mt-3 border-t border-navy/10 flex flex-col gap-2">
+                <Link
+                  to="/dashboard/profile"
+                  onClick={() => setOpen(false)}
+                  className="inline-flex items-center justify-center gap-2 w-full py-2.5 rounded-xl border border-navy/15 bg-white text-navy text-sm font-semibold"
+                >
+                  <Settings className="w-4 h-4 text-gold" /> Profile &amp;
+                  Settings
+                </Link>
                 <Link
                   to="/"
                   onClick={() => setOpen(false)}
