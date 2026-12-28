@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
 import { Analytics } from "@vercel/analytics/react";
 import { AuthProvider } from "./lib/AuthContext";
@@ -5,6 +6,7 @@ import { ToastProvider } from "./lib/ToastContext";
 import Navbar from "./components/Navbar";
 import Footer from "./components/Footer";
 import StudyAssistant from "./components/StudyAssistant";
+import CookieBanner, { getCookieConsent } from "./components/CookieBanner";
 import ProtectedRoute from "./components/ProtectedRoute";
 import PaidRoute from "./components/PaidRoute";
 import Home from "./pages/Home";
@@ -29,6 +31,22 @@ import Materials from "./pages/dashboard/Materials";
 import Chat from "./pages/dashboard/Chat";
 
 export default function App() {
+  const [analyticsAllowed, setAnalyticsAllowed] = useState(() =>
+    Boolean(getCookieConsent()?.analytics)
+  );
+
+  useEffect(() => {
+    function syncConsent() {
+      setAnalyticsAllowed(Boolean(getCookieConsent()?.analytics));
+    }
+    window.addEventListener("et-cookie-consent-updated", syncConsent);
+    window.addEventListener("storage", syncConsent);
+    return () => {
+      window.removeEventListener("et-cookie-consent-updated", syncConsent);
+      window.removeEventListener("storage", syncConsent);
+    };
+  }, []);
+
   return (
     <AuthProvider>
       <ToastProvider>
@@ -142,7 +160,8 @@ export default function App() {
             </main>
             <Footer />
             <StudyAssistant />
-            <Analytics />
+            <CookieBanner />
+            {analyticsAllowed && <Analytics />}
           </div>
         </BrowserRouter>
       </ToastProvider>

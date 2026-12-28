@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import {
   Mail,
   Phone,
@@ -8,10 +9,10 @@ import {
   MessageCircle,
   Globe,
   Sparkles,
-  AlertCircle,
 } from "lucide-react";
 import { SITE, SUBJECT_TRACKS } from "../data/siteContent";
-import { supabase } from "../lib/supabase";
+import { useToast } from "../lib/ToastContext";
+import TurnstileWidget from "../components/TurnstileWidget";
 
 const FORMAT_OPTIONS = [
   "Built-In Online Classes",
@@ -30,34 +31,67 @@ const INITIAL_FORM = {
 };
 
 export default function Contact() {
+  const { toast } = useToast();
+  const turnstileEnabled = Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY);
+
   const [submitted, setSubmitted] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [errorMsg, setErrorMsg] = useState("");
   const [form, setForm] = useState(INITIAL_FORM);
+
+  // Anti-bot honeypot & Cloudflare Turnstile token
+  const [website, setWebsite] = useState("");
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+
+  function resetCaptcha() {
+    setCaptchaToken("");
+    setTurnstileResetKey((k) => k + 1);
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
+
+    if (turnstileEnabled && !captchaToken) {
+      toast.warning(
+        "Please complete the quick security check before sending your message.",
+        "Security Check Required"
+      );
+      return;
+    }
+
     setSubmitting(true);
-    setErrorMsg("");
 
     try {
-      const { error } = await supabase.from("inquiries").insert({
-        full_name: form.fullName.trim(),
-        email: form.email.trim(),
-        phone: form.phone.trim() || null,
-        age_group: form.ageGroup,
-        learning_format: form.format,
-        subject: form.subject,
-        message: form.message.trim(),
-        status: "new",
+      const res = await fetch("/api/contact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...form,
+          website,
+          turnstileToken: captchaToken,
+        }),
       });
 
-      if (error) throw error;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(
+          data.error ||
+            "We couldn't save your message right now. Please try again or reach us on WhatsApp."
+        );
+      }
+
+      resetCaptcha();
       setSubmitted(true);
+      toast.success(
+        "Your inquiry has been received! Our academic team will reply shortly.",
+        "Inquiry Sent"
+      );
     } catch (err) {
-      setErrorMsg(
+      resetCaptcha();
+      toast.error(
         err.message ||
-          "We couldn't save your message right now. Please try again or reach us on WhatsApp."
+          "We couldn't save your message right now. Please try again or reach us on WhatsApp.",
+        "Could Not Send"
       );
     } finally {
       setSubmitting(false);
@@ -117,7 +151,9 @@ export default function Contact() {
                 <Phone className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-xs text-ink/60 font-medium">Call / WhatsApp</p>
+                <p className="text-xs text-ink/60 font-medium">
+                  Call / WhatsApp
+                </p>
                 <span className="font-semibold group-hover:text-gold transition-colors">
                   {SITE.primaryPhoneDisplay}
                   {SITE.secondaryPhone ? ` • ${SITE.secondaryPhone}` : ""}
@@ -169,8 +205,10 @@ export default function Contact() {
                 <h2 className="text-2xl font-bold text-navy">Inquiry Saved!</h2>
                 <p className="text-ink/75 max-w-md mx-auto text-sm leading-relaxed">
                   Thanks,{" "}
-                  <span className="font-semibold text-navy">{form.fullName}</span>.
-                  Your{" "}
+                  <span className="font-semibold text-navy">
+                    {form.fullName}
+                  </span>
+                  . Your{" "}
                   <span className="font-semibold text-navy">
                     {form.format.toLowerCase()}
                   </span>{" "}
@@ -194,6 +232,7 @@ export default function Contact() {
                   onClick={() => {
                     setSubmitted(false);
                     setForm(INITIAL_FORM);
+                    resetCaptcha();
                   }}
                   className="px-4 py-2.5 text-sm font-semibold text-navy/75 hover:text-gold"
                 >
@@ -203,12 +242,19 @@ export default function Contact() {
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-5">
-              {errorMsg && (
-                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-sm flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                  <span>{errorMsg}</span>
-                </div>
-              )}
+              {/* Hidden honeypot field for bots */}
+              <div className="hidden" aria-hidden="true">
+                <label htmlFor="contact-website">Website</label>
+                <input
+                  id="contact-website"
+                  type="text"
+                  name="website"
+                  tabIndex={-1}
+                  autoComplete="off"
+                  value={website}
+                  onChange={(e) => setWebsite(e.target.value)}
+                />
+              </div>
 
               <div className="grid sm:grid-cols-2 gap-5">
                 <div>
@@ -219,7 +265,9 @@ export default function Contact() {
                     type="text"
                     required
                     value={form.fullName}
-                    onChange={(e) => setForm({ ...form, fullName: e.target.value })}
+                    onChange={(e) =>
+                      setForm({ ...form, fullName: e.target.value })
+                    }
                     placeholder="Your name"
                     className="w-full px-4 py-3 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
                   />
@@ -232,7 +280,9 @@ export default function Contact() {
                     type="email"
                     required
                     value={form.email}
-                    onChange={(e) => setForm({ ...form, email: e.target.value })}
+                    onChange={(e) =>
+                      setForm({ ...form, email: e.target.value })
+                    }
                     placeholder="you@example.com"
                     className="w-full px-4 py-3 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
                   />
@@ -247,7 +297,9 @@ export default function Contact() {
                   <input
                     type="tel"
                     value={form.phone}
-                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                    onChange={(e) =>
+                      setForm({ ...form, phone: e.target.value })
+                    }
                     placeholder="e.g. 0801 234 5678"
                     className="w-full px-4 py-3 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
                   />
@@ -258,7 +310,9 @@ export default function Contact() {
                   </label>
                   <select
                     value={form.subject}
-                    onChange={(e) => setForm({ ...form, subject: e.target.value })}
+                    onChange={(e) =>
+                      setForm({ ...form, subject: e.target.value })
+                    }
                     className="w-full px-4 py-3 rounded-xl border border-navy/15 bg-white focus:outline-none focus:border-gold"
                   >
                     {SUBJECT_TRACKS.map((track) => (
@@ -301,7 +355,9 @@ export default function Contact() {
                 </label>
                 <select
                   value={form.ageGroup}
-                  onChange={(e) => setForm({ ...form, ageGroup: e.target.value })}
+                  onChange={(e) =>
+                    setForm({ ...form, ageGroup: e.target.value })
+                  }
                   className="w-full px-4 py-3 rounded-xl border border-navy/15 bg-white focus:outline-none focus:border-gold"
                 >
                   <option>Ages 8 – 13 (Foundational)</option>
@@ -318,20 +374,44 @@ export default function Contact() {
                   rows="4"
                   required
                   value={form.message}
-                  onChange={(e) => setForm({ ...form, message: e.target.value })}
+                  onChange={(e) =>
+                    setForm({ ...form, message: e.target.value })
+                  }
                   placeholder="Tell us the subjects, exam goals (e.g. WAEC/UTME), or preferred schedule..."
                   className="w-full px-4 py-3 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
                 />
               </div>
 
+              {turnstileEnabled && (
+                <div className="pt-1">
+                  <TurnstileWidget
+                    resetKey={turnstileResetKey}
+                    onVerify={setCaptchaToken}
+                    onExpire={() => setCaptchaToken("")}
+                  />
+                </div>
+              )}
+
               <button
                 type="submit"
-                disabled={submitting}
-                className="inline-flex items-center justify-center gap-2 w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-60"
+                disabled={submitting || (turnstileEnabled && !captchaToken)}
+                className="inline-flex items-center justify-center gap-2 w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-55"
               >
                 <Send className="w-4 h-4" />
-                {submitting ? "Saving Inquiry..." : "Send Message"}
+                {submitting ? "Sending Inquiry..." : "Send Message"}
               </button>
+
+              <p className="text-[11px] text-center text-ink/60">
+                Your details are used strictly to respond to your inquiry under
+                our{" "}
+                <Link
+                  to="/legal"
+                  className="font-semibold text-navy underline hover:text-gold"
+                >
+                  NDPR Privacy Policy
+                </Link>
+                .
+              </p>
             </form>
           )}
         </div>

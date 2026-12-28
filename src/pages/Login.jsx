@@ -1,10 +1,15 @@
 import { useEffect, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Eye, EyeOff, LogIn, Mail, ArrowLeft } from "lucide-react";
 import { supabase } from "../lib/supabase";
+import { useToast } from "../lib/ToastContext";
+import TurnstileWidget from "../components/TurnstileWidget";
 
 export default function Login() {
   const navigate = useNavigate();
   const location = useLocation();
+  const { toast } = useToast();
+  const turnstileEnabled = Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY);
   const redirectTo = location.state?.from?.pathname || "/dashboard";
 
   const [email, setEmail] = useState("");
@@ -14,10 +19,14 @@ export default function Login() {
   const [needsVerify, setNeedsVerify] = useState(false);
   const [otpCode, setOtpCode] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
-
-  const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [resending, setResending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // Cloudflare Turnstile single-use tokens (login + resend)
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const [resendCaptchaToken, setResendCaptchaToken] = useState("");
+  const [resendResetKey, setResendResetKey] = useState(0);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -27,103 +36,190 @@ export default function Login() {
     return () => clearInterval(timer);
   }, [resendCooldown]);
 
+  function resetLoginCaptcha() {
+    setCaptchaToken("");
+    setTurnstileResetKey((k) => k + 1);
+  }
+
   async function handleLogin(e) {
     e.preventDefault();
-    setError("");
-    setInfo("");
-    setNeedsVerify(false);
-    setSubmitting(true);
 
-    const { error: signInError } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
-
-    setSubmitting(false);
-
-    if (signInError) {
-      if (signInError.message.toLowerCase().includes("email not confirmed")) {
-        setNeedsVerify(true);
-        setError(
-          "Your email isn't verified yet. Enter the 6-digit code from your inbox or request a new one below."
-        );
-        return;
-      }
-      setError(signInError.message);
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !password) {
+      toast.warning("Enter your email and password.", "Missing Credentials");
       return;
     }
 
-    navigate(redirectTo, { replace: true });
+    if (turnstileEnabled && !captchaToken) {
+      toast.warning(
+        "Please complete the security verification check below.",
+        "Security Check Required"
+      );
+      return;
+    }
+
+    setNeedsVerify(false);
+    setSubmitting(true);
+
+    try {
+      const { error: signInError } = await supabase.auth.signInWithPassword({
+        email: cleanEmail,
+        password,
+        ...(captchaToken ? { options: { captchaToken } } : {}),
+      });
+
+      if (signInError) {
+        resetLoginCaptcha();
+        if (signInError.message.toLowerCase().includes("email not confirmed")) {
+          setEmail(cleanEmail);
+          setOtpCode("");
+          setResendCaptchaToken("");
+          setNeedsVerify(true);
+          toast.info(
+            "Your email isn't verified yet. Enter the 6-digit code from your inbox or request a new one below.",
+            "Verification Needed",
+            5500
+          );
+          return;
+        }
+        toast.error(
+          signInError.message || "Invalid email or password.",
+          "Login Failed"
+        );
+        return;
+      }
+
+      toast.success("Signed in cleanly. Welcome back!", "Signed In");
+      navigate(redirectTo, { replace: true });
+    } catch (err) {
+      resetLoginCaptcha();
+      toast.error(
+        err.message || "Could not sign in right now. Please try again.",
+        "Login Failed"
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function handleVerifyOtp(e) {
     e.preventDefault();
-    setError("");
-    setInfo("");
-    setSubmitting(true);
-
-    const { error: verifyError } = await supabase.auth.verifyOtp({
-      email: email.trim(),
-      token: otpCode.trim(),
-      type: "signup",
-    });
-
-    setSubmitting(false);
-
-    if (verifyError) {
-      setError(verifyError.message || "Invalid or expired verification code.");
+    const cleanCode = otpCode.trim();
+    if (cleanCode.length < 6) {
+      toast.warning("Enter all 6 digits from your email.", "Incomplete Code");
       return;
     }
 
-    navigate(redirectTo, { replace: true });
+    setSubmitting(true);
+
+    try {
+      const { error: verifyError } = await supabase.auth.verifyOtp({
+        email: email.trim().toLowerCase(),
+        token: cleanCode,
+        type: "signup",
+      });
+
+      if (verifyError) {
+        toast.error(
+          verifyError.message || "Invalid or expired verification code.",
+          "Verification Failed"
+        );
+        return;
+      }
+
+      toast.success(
+        "Email verified! Entering your Efficient Tutors portal.",
+        "Verified"
+      );
+      navigate(redirectTo, { replace: true });
+    } catch (err) {
+      toast.error(
+        err.message || "Could not verify your code.",
+        "Verification Failed"
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function handleResendCode() {
-    if (resendCooldown > 0) return;
-    setError("");
-    setInfo("");
+    if (resendCooldown > 0 || resending) return;
 
-    const { error: resendError } = await supabase.auth.resend({
-      type: "signup",
-      email: email.trim(),
-    });
+    if (turnstileEnabled && !resendCaptchaToken) {
+      toast.warning(
+        "Complete the security check below before requesting a new code.",
+        "Security Check Required"
+      );
+      return;
+    }
 
-    if (resendError) {
-      setError(resendError.message);
-    } else {
+    setResending(true);
+
+    try {
+      const { error: resendError } = await supabase.auth.resend({
+        type: "signup",
+        email: email.trim().toLowerCase(),
+        ...(resendCaptchaToken
+          ? { options: { captchaToken: resendCaptchaToken } }
+          : {}),
+      });
+
+      setResendCaptchaToken("");
+      setResendResetKey((k) => k + 1);
+
+      if (resendError) {
+        toast.error(
+          resendError.message || "Could not resend verification code.",
+          "Resend Failed"
+        );
+        return;
+      }
+
       setResendCooldown(60);
-      setInfo("A new 6-digit verification code has been sent to your email.");
+      toast.success(
+        `A fresh 6-digit verification code has been sent to ${email.trim()}.`,
+        "Code Resent"
+      );
+    } catch (err) {
+      setResendCaptchaToken("");
+      setResendResetKey((k) => k + 1);
+      toast.error(
+        err.message || "Could not resend verification code.",
+        "Resend Failed"
+      );
+    } finally {
+      setResending(false);
     }
   }
 
   return (
-    <div className="max-w-md mx-auto px-4 py-16">
-      <div className="bg-white p-8 sm:p-10 rounded-3xl border border-navy/10 shadow-sm space-y-6">
-        <div className="text-center">
+    <div className="max-w-md mx-auto px-4 py-14 sm:py-16">
+      <div className="bg-white p-7 sm:p-10 rounded-3xl border border-navy/10 shadow-sm space-y-6">
+        <div className="text-center space-y-1.5">
+          <div className="w-11 h-11 rounded-2xl bg-navy text-gold flex items-center justify-center mx-auto mb-2">
+            {needsVerify ? (
+              <Mail className="w-5 h-5" />
+            ) : (
+              <LogIn className="w-5 h-5" />
+            )}
+          </div>
           <span className="text-xs uppercase tracking-widest text-gold font-bold">
             {needsVerify ? "Verify Email" : "Welcome Back"}
           </span>
-          <h1 className="text-3xl font-bold text-navy mt-2">
+          <h1 className="text-2xl sm:text-3xl font-bold text-navy">
             {needsVerify ? "Enter Verification Code" : "Portal Login"}
           </h1>
-          <p className="text-sm text-ink/70 mt-1">
-            {needsVerify
-              ? `Confirm ${email.trim()} to enter your Efficient Tutors dashboard.`
-              : "Sign in to enter your Efficient Tutors dashboard."}
+          <p className="text-xs sm:text-sm text-ink/70">
+            {needsVerify ? (
+              <>
+                Confirm <strong className="text-navy">{email.trim()}</strong> to
+                enter your Efficient Tutors dashboard.
+              </>
+            ) : (
+              "Sign in to enter your Efficient Tutors dashboard."
+            )}
           </p>
         </div>
-
-        {error && (
-          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
-            {error}
-          </div>
-        )}
-
-        {info && (
-          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">
-            {info}
-          </div>
-        )}
 
         {needsVerify ? (
           <form onSubmit={handleVerifyOtp} className="space-y-4">
@@ -134,31 +230,54 @@ export default function Login() {
               <input
                 type="text"
                 inputMode="numeric"
+                autoComplete="one-time-code"
                 maxLength={6}
                 required
                 value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
+                onChange={(e) =>
+                  setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                }
                 placeholder="123456"
-                className="w-full px-4 py-3 rounded-xl border border-navy/15 font-mono text-lg tracking-[0.35em] text-center focus:outline-none focus:border-gold"
+                className="w-full px-4 py-3.5 rounded-xl border border-navy/15 font-mono text-xl font-bold tracking-[0.4em] text-center text-navy focus:outline-none focus:border-gold"
               />
             </div>
 
             <button
               type="submit"
               disabled={submitting || otpCode.length < 6}
-              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-60"
+              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-55"
             >
               {submitting ? "Verifying..." : "Verify & Log In"}
             </button>
 
-            <div className="flex items-center justify-between text-xs pt-1">
+            {turnstileEnabled && resendCooldown === 0 && (
+              <div className="pt-2">
+                <p className="text-[11px] text-center text-ink/60 mb-2">
+                  Need a fresh code? Complete the quick check below, then click
+                  Resend Code.
+                </p>
+                <TurnstileWidget
+                  resetKey={resendResetKey}
+                  onVerify={setResendCaptchaToken}
+                  onExpire={() => setResendCaptchaToken("")}
+                />
+              </div>
+            )}
+
+            <div className="flex items-center justify-between text-xs pt-2 border-t border-navy/10">
               <button
                 type="button"
-                disabled={resendCooldown > 0}
+                disabled={
+                  resendCooldown > 0 ||
+                  resending ||
+                  (turnstileEnabled && !resendCaptchaToken)
+                }
                 onClick={handleResendCode}
-                className="font-bold text-gold hover:underline disabled:opacity-50"
+                className="font-bold text-gold hover:underline disabled:opacity-45"
               >
-                {resendCooldown > 0
+                {resending
+                  ? "Sending..."
+                  : resendCooldown > 0
                   ? `Resend in ${resendCooldown}s`
                   : "Resend Code"}
               </button>
@@ -166,12 +285,12 @@ export default function Login() {
                 type="button"
                 onClick={() => {
                   setNeedsVerify(false);
-                  setError("");
-                  setInfo("");
+                  setOtpCode("");
+                  resetLoginCaptcha();
                 }}
-                className="font-semibold text-navy/70 hover:text-navy"
+                className="inline-flex items-center gap-1 font-semibold text-navy/70 hover:text-navy"
               >
-                Back to Password Login
+                <ArrowLeft className="w-3.5 h-3.5" /> Back to Login
               </button>
             </div>
           </form>
@@ -188,7 +307,7 @@ export default function Login() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full px-4 py-3 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
+                className="w-full px-4 py-3 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
               />
             </div>
 
@@ -212,7 +331,7 @@ export default function Login() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full px-4 py-3 pr-12 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
+                  className="w-full px-4 py-3 pr-12 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
                 />
                 <button
                   type="button"
@@ -221,43 +340,28 @@ export default function Login() {
                   className="absolute right-3.5 top-1/2 -translate-y-1/2 text-navy/50 hover:text-navy transition-colors"
                 >
                   {showPassword ? (
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="w-5 h-5"
-                    >
-                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-                      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-                      <line x1="1" y1="1" x2="23" y2="23" />
-                    </svg>
+                    <EyeOff className="w-5 h-5" />
                   ) : (
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="w-5 h-5"
-                    >
-                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
+                    <Eye className="w-5 h-5" />
                   )}
                 </button>
               </div>
             </div>
 
+            {turnstileEnabled && (
+              <div className="pt-1">
+                <TurnstileWidget
+                  resetKey={turnstileResetKey}
+                  onVerify={setCaptchaToken}
+                  onExpire={() => setCaptchaToken("")}
+                />
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={submitting}
-              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-60"
+              disabled={submitting || (turnstileEnabled && !captchaToken)}
+              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-55"
             >
               {submitting ? "Signing in..." : "Log In"}
             </button>

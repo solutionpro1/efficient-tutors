@@ -1,9 +1,22 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import {
+  Eye,
+  EyeOff,
+  KeyRound,
+  Mail,
+  Lock,
+  CheckCircle2,
+  ArrowLeft,
+} from "lucide-react";
 import { supabase } from "../lib/supabase";
+import { useToast } from "../lib/ToastContext";
+import TurnstileWidget from "../components/TurnstileWidget";
 
 export default function ResetPassword() {
   const navigate = useNavigate();
+  const { toast } = useToast();
+  const turnstileEnabled = Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY);
 
   // request | verify_otp | new_password | done
   const [step, setStep] = useState("request");
@@ -14,8 +27,8 @@ export default function ResetPassword() {
   const [showPassword, setShowPassword] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
-  const [info, setInfo] = useState("");
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
 
   useEffect(() => {
     const {
@@ -23,8 +36,10 @@ export default function ResetPassword() {
     } = supabase.auth.onAuthStateChange((event) => {
       if (event === "PASSWORD_RECOVERY") {
         setStep("new_password");
-        setError("");
-        setInfo("Recovery link verified. Choose a new password below.");
+        toast.info(
+          "Recovery link verified. Choose a new password below.",
+          "Link Verified"
+        );
       }
     });
 
@@ -33,119 +48,191 @@ export default function ResetPassword() {
     }
 
     return () => subscription.unsubscribe();
-  }, []);
+  }, [toast]);
+
+  function resetCaptcha() {
+    setCaptchaToken("");
+    setTurnstileResetKey((k) => k + 1);
+  }
 
   async function handleSendRecovery(e) {
     e.preventDefault();
-    setError("");
-    setInfo("");
-    setSubmitting(true);
+    const cleanEmail = email.trim().toLowerCase();
 
-    const { error: resetError } = await supabase.auth.resetPasswordForEmail(
-      email.trim(),
-      {
-        redirectTo: `${window.location.origin}/reset-password`,
-      }
-    );
-
-    setSubmitting(false);
-
-    if (resetError) {
-      setError(resetError.message);
+    if (!cleanEmail) {
+      toast.warning("Enter your account email address.", "Missing Email");
       return;
     }
 
-    setStep("verify_otp");
-    setInfo(
-      `We sent a 6-digit recovery code to ${email.trim()}. Enter it below or click the link in your email.`
-    );
+    if (turnstileEnabled && !captchaToken) {
+      toast.warning(
+        "Please complete the quick security verification check below.",
+        "Security Check Required"
+      );
+      return;
+    }
+
+    setSubmitting(true);
+
+    try {
+      const { error: resetError } = await supabase.auth.resetPasswordForEmail(
+        cleanEmail,
+        {
+          redirectTo: `${window.location.origin}/reset-password`,
+          ...(captchaToken ? { captchaToken } : {}),
+        }
+      );
+
+      resetCaptcha();
+
+      if (resetError) {
+        toast.error(
+          resetError.message || "Could not send recovery email.",
+          "Request Failed"
+        );
+        return;
+      }
+
+      setEmail(cleanEmail);
+      setOtpCode("");
+      setStep("verify_otp");
+      toast.success(
+        `We sent a 6-digit recovery code to ${cleanEmail}. Check your inbox (and spam folder).`,
+        "Recovery Code Sent",
+        5500
+      );
+    } catch (err) {
+      resetCaptcha();
+      toast.error(
+        err.message || "Could not send recovery email.",
+        "Request Failed"
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function handleVerifyRecoveryOtp(e) {
     e.preventDefault();
-    setError("");
-    setInfo("");
-    setSubmitting(true);
-
-    const { error: verifyError } = await supabase.auth.verifyOtp({
-      email: email.trim(),
-      token: otpCode.trim(),
-      type: "recovery",
-    });
-
-    setSubmitting(false);
-
-    if (verifyError) {
-      setError(verifyError.message || "Invalid or expired recovery code.");
+    const cleanCode = otpCode.trim();
+    if (cleanCode.length < 6) {
+      toast.warning("Enter all 6 digits from your email.", "Incomplete Code");
       return;
     }
 
-    setStep("new_password");
-    setInfo("Code verified! Enter your new password below.");
+    setSubmitting(true);
+
+    try {
+      const { error: verifyError } = await supabase.auth.verifyOtp({
+        email: email.trim().toLowerCase(),
+        token: cleanCode,
+        type: "recovery",
+      });
+
+      if (verifyError) {
+        toast.error(
+          verifyError.message || "Invalid or expired recovery code.",
+          "Verification Failed"
+        );
+        return;
+      }
+
+      setStep("new_password");
+      toast.success(
+        "Code verified! Set your new password below.",
+        "Code Verified"
+      );
+    } catch (err) {
+      toast.error(
+        err.message || "Could not verify recovery code.",
+        "Verification Failed"
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function handleUpdatePassword(e) {
     e.preventDefault();
-    setError("");
 
     if (newPassword.length < 8 || !/\d/.test(newPassword)) {
-      setError(
-        "Password must be at least 8 characters and include at least one number."
+      toast.warning(
+        "Password must be at least 8 characters and include at least one number.",
+        "Weak Password"
       );
       return;
     }
 
     if (newPassword !== confirmPassword) {
-      setError("Passwords do not match.");
+      toast.warning("Passwords do not match.", "Password Mismatch");
       return;
     }
 
     setSubmitting(true);
-    const { error: updateError } = await supabase.auth.updateUser({
-      password: newPassword,
-    });
-    setSubmitting(false);
+    try {
+      const { error: updateError } = await supabase.auth.updateUser({
+        password: newPassword,
+      });
 
-    if (updateError) {
-      setError(updateError.message || "Could not update your password.");
-      return;
+      if (updateError) {
+        toast.error(
+          updateError.message || "Could not update your password.",
+          "Update Failed"
+        );
+        return;
+      }
+
+      setStep("done");
+      toast.success(
+        "Password updated! Taking you to your dashboard...",
+        "Password Saved"
+      );
+      setTimeout(() => navigate("/dashboard", { replace: true }), 1500);
+    } catch (err) {
+      toast.error(
+        err.message || "Could not update your password.",
+        "Update Failed"
+      );
+    } finally {
+      setSubmitting(false);
     }
-
-    setStep("done");
-    setInfo("Password updated! Taking you to your dashboard...");
-    setTimeout(() => navigate("/dashboard", { replace: true }), 1500);
   }
 
   return (
-    <div className="max-w-md mx-auto px-4 py-16">
-      <div className="bg-white p-8 sm:p-10 rounded-3xl border border-navy/10 shadow-sm space-y-6">
-        <div className="text-center">
+    <div className="max-w-md mx-auto px-4 py-14 sm:py-16">
+      <div className="bg-white p-7 sm:p-10 rounded-3xl border border-navy/10 shadow-sm space-y-6">
+        <div className="text-center space-y-1.5">
+          <div className="w-11 h-11 rounded-2xl bg-navy text-gold flex items-center justify-center mx-auto mb-2">
+            {step === "verify_otp" ? (
+              <Mail className="w-5 h-5" />
+            ) : step === "new_password" ? (
+              <Lock className="w-5 h-5" />
+            ) : step === "done" ? (
+              <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+            ) : (
+              <KeyRound className="w-5 h-5" />
+            )}
+          </div>
           <span className="text-xs uppercase tracking-widest text-gold font-bold">
             Account Recovery
           </span>
-          <h1 className="text-3xl font-bold text-navy mt-2">Reset Password</h1>
-          <p className="text-sm text-ink/70 mt-1">
+          <h1 className="text-2xl sm:text-3xl font-bold text-navy">
+            Reset Password
+          </h1>
+          <p className="text-xs sm:text-sm text-ink/70">
             {step === "request" &&
               "Enter your account email to receive a 6-digit recovery code."}
-            {step === "verify_otp" &&
-              "Type the 6-digit recovery code sent to your inbox."}
+            {step === "verify_otp" && (
+              <>
+                Type the 6-digit recovery code sent to{" "}
+                <strong className="text-navy">{email}</strong>.
+              </>
+            )}
             {step === "new_password" &&
               "Set a strong new password for your Efficient Tutors account."}
             {step === "done" && "Your password has been updated successfully."}
           </p>
         </div>
-
-        {error && (
-          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
-            {error}
-          </div>
-        )}
-
-        {info && (
-          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-700 text-sm">
-            {info}
-          </div>
-        )}
 
         {step === "request" && (
           <form onSubmit={handleSendRecovery} className="space-y-4">
@@ -160,14 +247,24 @@ export default function ResetPassword() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full px-4 py-3 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
+                className="w-full px-4 py-3 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
               />
             </div>
 
+            {turnstileEnabled && (
+              <div className="pt-1">
+                <TurnstileWidget
+                  resetKey={turnstileResetKey}
+                  onVerify={setCaptchaToken}
+                  onExpire={() => setCaptchaToken("")}
+                />
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={submitting}
-              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-60"
+              disabled={submitting || (turnstileEnabled && !captchaToken)}
+              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-55"
             >
               {submitting ? "Sending..." : "Send Recovery Code"}
             </button>
@@ -183,19 +280,22 @@ export default function ResetPassword() {
               <input
                 type="text"
                 inputMode="numeric"
+                autoComplete="one-time-code"
                 maxLength={6}
                 required
                 value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
+                onChange={(e) =>
+                  setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                }
                 placeholder="123456"
-                className="w-full px-4 py-3 rounded-xl border border-navy/15 font-mono text-lg tracking-[0.35em] text-center focus:outline-none focus:border-gold"
+                className="w-full px-4 py-3.5 rounded-xl border border-navy/15 font-mono text-xl font-bold tracking-[0.4em] text-center text-navy focus:outline-none focus:border-gold"
               />
             </div>
 
             <button
               type="submit"
               disabled={submitting || otpCode.length < 6}
-              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-60"
+              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-55"
             >
               {submitting ? "Verifying..." : "Verify Code"}
             </button>
@@ -204,12 +304,13 @@ export default function ResetPassword() {
               type="button"
               onClick={() => {
                 setStep("request");
-                setError("");
-                setInfo("");
+                setOtpCode("");
+                resetCaptcha();
               }}
-              className="w-full text-xs font-semibold text-navy/70 hover:text-gold"
+              className="w-full inline-flex items-center justify-center gap-1 text-xs font-semibold text-navy/70 hover:text-gold pt-1"
             >
-              Didn&apos;t receive a code? Send again
+              <ArrowLeft className="w-3.5 h-3.5" /> Didn&apos;t receive a code?
+              Send again
             </button>
           </form>
         )}
@@ -224,11 +325,12 @@ export default function ResetPassword() {
                 <input
                   type={showPassword ? "text" : "password"}
                   required
+                  minLength={8}
                   autoComplete="new-password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   placeholder="Min. 8 characters with a number"
-                  className="w-full px-4 py-3 pr-12 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
+                  className="w-full px-4 py-3 pr-12 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
                 />
                 <button
                   type="button"
@@ -237,34 +339,9 @@ export default function ResetPassword() {
                   className="absolute right-3.5 top-1/2 -translate-y-1/2 text-navy/50 hover:text-navy transition-colors"
                 >
                   {showPassword ? (
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="w-5 h-5"
-                    >
-                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-                      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-                      <line x1="1" y1="1" x2="23" y2="23" />
-                    </svg>
+                    <EyeOff className="w-5 h-5" />
                   ) : (
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="w-5 h-5"
-                    >
-                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
+                    <Eye className="w-5 h-5" />
                   )}
                 </button>
               </div>
@@ -277,22 +354,37 @@ export default function ResetPassword() {
               <input
                 type={showPassword ? "text" : "password"}
                 required
+                minLength={8}
                 autoComplete="new-password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Re-enter new password"
-                className="w-full px-4 py-3 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
+                className="w-full px-4 py-3 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
               />
             </div>
 
             <button
               type="submit"
               disabled={submitting}
-              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-60"
+              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-55"
             >
               {submitting ? "Updating..." : "Save New Password"}
             </button>
           </form>
+        )}
+
+        {step === "done" && (
+          <div className="py-4 text-center space-y-3">
+            <p className="text-sm font-semibold text-emerald-700">
+              Redirecting you to your portal...
+            </p>
+            <Link
+              to="/dashboard"
+              className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light"
+            >
+              Go to Dashboard Now
+            </Link>
+          </div>
         )}
 
         <p className="text-center text-sm text-ink/70">

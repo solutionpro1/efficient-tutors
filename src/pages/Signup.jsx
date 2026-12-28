@@ -1,9 +1,14 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { Eye, EyeOff, ShieldCheck, Mail, ArrowLeft } from "lucide-react";
 import { supabase } from "../lib/supabase";
+import { useToast } from "../lib/ToastContext";
+import TurnstileWidget from "../components/TurnstileWidget";
 
 export default function Signup() {
   const navigate = useNavigate();
+  const { toast } = useToast();
+  const turnstileEnabled = Boolean(import.meta.env.VITE_TURNSTILE_SITE_KEY);
 
   // form | otp
   const [step, setStep] = useState("form");
@@ -15,9 +20,14 @@ export default function Signup() {
 
   const [otpCode, setOtpCode] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [resending, setResending] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
+  // Cloudflare Turnstile state (separate token for signup & resend since tokens are single-use)
+  const [captchaToken, setCaptchaToken] = useState("");
+  const [turnstileResetKey, setTurnstileResetKey] = useState(0);
+  const [resendCaptchaToken, setResendCaptchaToken] = useState("");
+  const [resendResetKey, setResendResetKey] = useState(0);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -27,122 +37,228 @@ export default function Signup() {
     return () => clearInterval(timer);
   }, [resendCooldown]);
 
+  function resetSignupCaptcha() {
+    setCaptchaToken("");
+    setTurnstileResetKey((k) => k + 1);
+  }
+
   async function handleSignup(e) {
     e.preventDefault();
-    setError("");
-    setNotice("");
+
+    const cleanName = fullName.trim();
+    const cleanEmail = email.trim().toLowerCase();
+
+    if (cleanName.length < 2) {
+      toast.warning("Please enter your full name.", "Missing Name");
+      return;
+    }
 
     if (password.length < 8 || !/\d/.test(password)) {
-      setError(
-        "Password must be at least 8 characters and include at least one number."
+      toast.warning(
+        "Password must be at least 8 characters and include at least one number.",
+        "Weak Password"
       );
       return;
     }
 
     if (password !== confirmPassword) {
-      setError("Passwords do not match.");
+      toast.warning("Passwords do not match.", "Password Mismatch");
+      return;
+    }
+
+    if (turnstileEnabled && !captchaToken) {
+      toast.warning(
+        "Please complete the quick security verification check below.",
+        "Security Check Required"
+      );
       return;
     }
 
     setSubmitting(true);
 
-    const { data, error: signUpError } = await supabase.auth.signUp({
-      email: email.trim(),
-      password,
-      options: {
-        data: {
-          full_name: fullName.trim(),
+    try {
+      const { data, error: signUpError } = await supabase.auth.signUp({
+        email: cleanEmail,
+        password,
+        options: {
+          data: {
+            full_name: cleanName,
+          },
+          ...(captchaToken ? { captchaToken } : {}),
         },
-      },
-    });
+      });
 
-    setSubmitting(false);
+      if (signUpError) {
+        resetSignupCaptcha();
+        toast.error(
+          signUpError.message || "Could not create your account.",
+          "Signup Failed"
+        );
+        return;
+      }
 
-    if (signUpError) {
-      setError(signUpError.message);
-      return;
+      // Supabase returns empty identities array when email is already registered (anti-enumeration)
+      if (
+        data?.user &&
+        Array.isArray(data.user.identities) &&
+        data.user.identities.length === 0
+      ) {
+        resetSignupCaptcha();
+        toast.info(
+          "An account with this email already exists. Please log in or reset your password.",
+          "Account Exists",
+          5500
+        );
+        return;
+      }
+
+      if (data?.session) {
+        toast.success("Account created! Welcome to Efficient Tutors.", "Welcome");
+        navigate("/dashboard", { replace: true });
+        return;
+      }
+
+      setEmail(cleanEmail);
+      setOtpCode("");
+      resetSignupCaptcha();
+      setResendCaptchaToken("");
+      setStep("otp");
+      setResendCooldown(60);
+
+      toast.success(
+        `We sent a 6-digit verification code to ${cleanEmail}. Check your inbox (and spam folder).`,
+        "Verification Code Sent",
+        5500
+      );
+    } catch (err) {
+      resetSignupCaptcha();
+      toast.error(
+        err.message || "Unexpected error while creating your account.",
+        "Signup Failed"
+      );
+    } finally {
+      setSubmitting(false);
     }
-
-    if (data?.session) {
-      navigate("/dashboard", { replace: true });
-      return;
-    }
-
-    setStep("otp");
-    setResendCooldown(60);
-    setNotice(
-      `We sent a 6-digit verification code to ${email.trim()}. Check your inbox (and spam folder).`
-    );
   }
 
   async function handleVerifyOtp(e) {
     e.preventDefault();
-    setError("");
-    setNotice("");
-    setSubmitting(true);
-
-    const { error: verifyError } = await supabase.auth.verifyOtp({
-      email: email.trim(),
-      token: otpCode.trim(),
-      type: "signup",
-    });
-
-    setSubmitting(false);
-
-    if (verifyError) {
-      setError(verifyError.message || "Invalid or expired verification code.");
+    const cleanCode = otpCode.trim();
+    if (cleanCode.length < 6) {
+      toast.warning("Enter all 6 digits from your email.", "Incomplete Code");
       return;
     }
 
-    navigate("/dashboard", { replace: true });
+    setSubmitting(true);
+
+    try {
+      const { error: verifyError } = await supabase.auth.verifyOtp({
+        email: email.trim().toLowerCase(),
+        token: cleanCode,
+        type: "signup",
+      });
+
+      if (verifyError) {
+        toast.error(
+          verifyError.message || "Invalid or expired verification code.",
+          "Verification Failed"
+        );
+        return;
+      }
+
+      toast.success(
+        "Email verified! Welcome to your Efficient Tutors portal.",
+        "Account Activated"
+      );
+      navigate("/dashboard", { replace: true });
+    } catch (err) {
+      toast.error(
+        err.message || "Could not verify your code. Please try again.",
+        "Verification Failed"
+      );
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   async function handleResendCode() {
-    if (resendCooldown > 0) return;
-    setError("");
-    setNotice("");
+    if (resendCooldown > 0 || resending) return;
 
-    const { error: resendError } = await supabase.auth.resend({
-      type: "signup",
-      email: email.trim(),
-    });
+    if (turnstileEnabled && !resendCaptchaToken) {
+      toast.warning(
+        "Complete the security check below before requesting a new code.",
+        "Security Check Required"
+      );
+      return;
+    }
 
-    if (resendError) {
-      setError(resendError.message);
-    } else {
+    setResending(true);
+
+    try {
+      const { error: resendError } = await supabase.auth.resend({
+        type: "signup",
+        email: email.trim().toLowerCase(),
+        ...(resendCaptchaToken
+          ? { options: { captchaToken: resendCaptchaToken } }
+          : {}),
+      });
+
+      setResendCaptchaToken("");
+      setResendResetKey((k) => k + 1);
+
+      if (resendError) {
+        toast.error(
+          resendError.message || "Could not resend verification code.",
+          "Resend Failed"
+        );
+        return;
+      }
+
       setResendCooldown(60);
-      setNotice("A fresh 6-digit verification code has been sent to your email.");
+      toast.success(
+        `A fresh 6-digit verification code has been sent to ${email.trim()}.`,
+        "Code Resent"
+      );
+    } catch (err) {
+      setResendCaptchaToken("");
+      setResendResetKey((k) => k + 1);
+      toast.error(
+        err.message || "Could not resend verification code.",
+        "Resend Failed"
+      );
+    } finally {
+      setResending(false);
     }
   }
 
   return (
-    <div className="max-w-md mx-auto px-4 py-16">
-      <div className="bg-white p-8 sm:p-10 rounded-3xl border border-navy/10 shadow-sm space-y-6">
-        <div className="text-center">
+    <div className="max-w-md mx-auto px-4 py-14 sm:py-16">
+      <div className="bg-white p-7 sm:p-10 rounded-3xl border border-navy/10 shadow-sm space-y-6">
+        <div className="text-center space-y-1.5">
+          <div className="w-11 h-11 rounded-2xl bg-navy text-gold flex items-center justify-center mx-auto mb-2">
+            {step === "otp" ? (
+              <Mail className="w-5 h-5" />
+            ) : (
+              <ShieldCheck className="w-5 h-5" />
+            )}
+          </div>
           <span className="text-xs uppercase tracking-widest text-gold font-bold">
             {step === "otp" ? "Verify Email" : "Get Started"}
           </span>
-          <h1 className="text-3xl font-bold text-navy mt-2">
+          <h1 className="text-2xl sm:text-3xl font-bold text-navy">
             {step === "otp" ? "Enter Verification Code" : "Create Your Account"}
           </h1>
-          <p className="text-sm text-ink/70 mt-1">
-            {step === "otp"
-              ? "Enter the 6-digit OTP from your email to activate your portal."
-              : "Access live classes, video lessons, and direct tutor chat."}
+          <p className="text-xs sm:text-sm text-ink/70">
+            {step === "otp" ? (
+              <>
+                Enter the 6-digit OTP sent to{" "}
+                <strong className="text-navy">{email}</strong>.
+              </>
+            ) : (
+              "Access live classes, study materials, CBT mocks, and direct tutor chat."
+            )}
           </p>
         </div>
-
-        {error && (
-          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm">
-            {error}
-          </div>
-        )}
-
-        {notice && (
-          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-sm">
-            {notice}
-          </div>
-        )}
 
         {step === "otp" ? (
           <form onSubmit={handleVerifyOtp} className="space-y-4">
@@ -153,31 +269,54 @@ export default function Signup() {
               <input
                 type="text"
                 inputMode="numeric"
+                autoComplete="one-time-code"
                 maxLength={6}
                 required
                 value={otpCode}
-                onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, ""))}
+                onChange={(e) =>
+                  setOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
+                }
                 placeholder="123456"
-                className="w-full px-4 py-3 rounded-xl border border-navy/15 font-mono text-lg tracking-[0.35em] text-center focus:outline-none focus:border-gold"
+                className="w-full px-4 py-3.5 rounded-xl border border-navy/15 font-mono text-xl font-bold tracking-[0.4em] text-center text-navy focus:outline-none focus:border-gold"
               />
             </div>
 
             <button
               type="submit"
               disabled={submitting || otpCode.length < 6}
-              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-60"
+              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-55"
             >
               {submitting ? "Verifying..." : "Verify & Enter Portal"}
             </button>
 
-            <div className="flex items-center justify-between text-xs pt-1">
+            {turnstileEnabled && resendCooldown === 0 && (
+              <div className="pt-2">
+                <p className="text-[11px] text-center text-ink/60 mb-2">
+                  Need a fresh code? Complete the quick check below, then click
+                  Resend Code.
+                </p>
+                <TurnstileWidget
+                  resetKey={resendResetKey}
+                  onVerify={setResendCaptchaToken}
+                  onExpire={() => setResendCaptchaToken("")}
+                />
+              </div>
+            )}
+
+            <div className="flex items-center justify-between text-xs pt-2 border-t border-navy/10">
               <button
                 type="button"
-                disabled={resendCooldown > 0}
+                disabled={
+                  resendCooldown > 0 ||
+                  resending ||
+                  (turnstileEnabled && !resendCaptchaToken)
+                }
                 onClick={handleResendCode}
-                className="font-bold text-gold hover:underline disabled:opacity-50"
+                className="font-bold text-gold hover:underline disabled:opacity-45"
               >
-                {resendCooldown > 0
+                {resending
+                  ? "Sending..."
+                  : resendCooldown > 0
                   ? `Resend in ${resendCooldown}s`
                   : "Resend Code"}
               </button>
@@ -185,12 +324,12 @@ export default function Signup() {
                 type="button"
                 onClick={() => {
                   setStep("form");
-                  setError("");
-                  setNotice("");
+                  setOtpCode("");
+                  resetSignupCaptcha();
                 }}
-                className="font-semibold text-navy/70 hover:text-navy"
+                className="inline-flex items-center gap-1 font-semibold text-navy/70 hover:text-navy"
               >
-                Change Email
+                <ArrowLeft className="w-3.5 h-3.5" /> Change Email
               </button>
             </div>
           </form>
@@ -207,7 +346,7 @@ export default function Signup() {
                 value={fullName}
                 onChange={(e) => setFullName(e.target.value)}
                 placeholder="e.g. Tunde Adebayo"
-                className="w-full px-4 py-3 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
+                className="w-full px-4 py-3 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
               />
             </div>
 
@@ -222,7 +361,7 @@ export default function Signup() {
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 placeholder="you@example.com"
-                className="w-full px-4 py-3 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
+                className="w-full px-4 py-3 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
               />
             </div>
 
@@ -239,7 +378,7 @@ export default function Signup() {
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Min. 8 characters with a number"
-                  className="w-full px-4 py-3 pr-12 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
+                  className="w-full px-4 py-3 pr-12 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
                 />
                 <button
                   type="button"
@@ -248,34 +387,9 @@ export default function Signup() {
                   className="absolute right-3.5 top-1/2 -translate-y-1/2 text-navy/50 hover:text-navy transition-colors"
                 >
                   {showPassword ? (
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="w-5 h-5"
-                    >
-                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
-                      <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
-                      <line x1="1" y1="1" x2="23" y2="23" />
-                    </svg>
+                    <EyeOff className="w-5 h-5" />
                   ) : (
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="w-5 h-5"
-                    >
-                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                      <circle cx="12" cy="12" r="3" />
-                    </svg>
+                    <Eye className="w-5 h-5" />
                   )}
                 </button>
               </div>
@@ -293,17 +407,38 @@ export default function Signup() {
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 placeholder="Re-enter your password"
-                className="w-full px-4 py-3 rounded-xl border border-navy/15 focus:outline-none focus:border-gold"
+                className="w-full px-4 py-3 rounded-xl border border-navy/15 text-sm focus:outline-none focus:border-gold"
               />
             </div>
 
+            {turnstileEnabled && (
+              <div className="pt-1">
+                <TurnstileWidget
+                  resetKey={turnstileResetKey}
+                  onVerify={setCaptchaToken}
+                  onExpire={() => setCaptchaToken("")}
+                />
+              </div>
+            )}
+
             <button
               type="submit"
-              disabled={submitting}
-              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-60"
+              disabled={submitting || (turnstileEnabled && !captchaToken)}
+              className="w-full py-3.5 rounded-xl bg-navy text-cream font-bold hover:bg-navy-light transition-colors disabled:opacity-55"
             >
               {submitting ? "Creating account..." : "Create Account"}
             </button>
+
+            <p className="text-[11px] text-center text-ink/60 leading-relaxed">
+              By creating an account, you agree to our{" "}
+              <Link
+                to="/legal"
+                className="font-semibold text-navy underline hover:text-gold"
+              >
+                Terms of Service &amp; NDPR Privacy Policy
+              </Link>
+              .
+            </p>
           </form>
         )}
 
