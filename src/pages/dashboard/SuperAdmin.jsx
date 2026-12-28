@@ -213,6 +213,7 @@ export default function SuperAdmin() {
   const [logToDate, setLogToDate] = useState("");
 
   const [updatingId, setUpdatingId] = useState(null);
+  const [deletingUserId, setDeletingUserId] = useState(null);
   const [updatingPlanKey, setUpdatingPlanKey] = useState(null);
   const [updatingInvoiceId, setUpdatingInvoiceId] = useState(null);
   const [savingSubject, setSavingSubject] = useState(false);
@@ -637,7 +638,11 @@ export default function SuperAdmin() {
         }`,
         detail: `${
           enr.status === "active" ? "Active enrollment" : "Awaiting checkout"
-        }${(enr.selected_subjects || []).length > 0 ? ` • ${enr.selected_subjects.join(", ")}` : ""}`,
+        }${
+          (enr.selected_subjects || []).length > 0
+            ? ` • ${enr.selected_subjects.join(", ")}`
+            : ""
+        }`,
         timestamp: enr.enrolled_at || enr.created_at,
         badge: enr.status === "active" ? "Enrolled" : "Unpaid",
         badgeCls:
@@ -702,13 +707,17 @@ export default function SuperAdmin() {
       const attendees = Array.isArray(sess.attendees) ? sess.attendees : [];
       const presentCount = attendees.filter((a) => a.present).length;
       const mins =
-        Number(sess.actual_duration_minutes) || Number(sess.duration_minutes) || 60;
+        Number(sess.actual_duration_minutes) ||
+        Number(sess.duration_minutes) ||
+        60;
       events.push({
         id: `log-${sess.id}`,
         kind: "session_log",
         title: `${sess.tutor_name || "Tutor"} logged "${sess.title}"`,
         detail: `${formatDurationLabel(mins)}${
-          attendees.length > 0 ? ` • ${presentCount}/${attendees.length} present` : ""
+          attendees.length > 0
+            ? ` • ${presentCount}/${attendees.length} present`
+            : ""
         }`,
         timestamp: sess.ended_at || sess.scheduled_at,
         badge: "Logged",
@@ -741,8 +750,12 @@ export default function SuperAdmin() {
     const now = new Date();
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
     const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-    const customFrom = logFromDate ? new Date(`${logFromDate}T00:00:00`).getTime() : null;
-    const customTo = logToDate ? new Date(`${logToDate}T23:59:59`).getTime() : null;
+    const customFrom = logFromDate
+      ? new Date(`${logFromDate}T00:00:00`).getTime()
+      : null;
+    const customTo = logToDate
+      ? new Date(`${logToDate}T23:59:59`).getTime()
+      : null;
     const term = logSearch.trim().toLowerCase();
 
     return endedSessions.filter((sess) => {
@@ -830,13 +843,16 @@ export default function SuperAdmin() {
 
   const filteredTeachingLogs = useMemo(() => {
     if (logTutorFilter === "all") return dateFilteredLogs;
-    return dateFilteredLogs.filter((s) => (s.tutor_id || "unknown") === logTutorFilter);
+    return dateFilteredLogs.filter(
+      (s) => (s.tutor_id || "unknown") === logTutorFilter
+    );
   }, [dateFilteredLogs, logTutorFilter]);
 
   const logTotals = useMemo(() => {
     const totalMinutes = filteredTeachingLogs.reduce(
       (sum, s) =>
-        sum + (Number(s.actual_duration_minutes) || Number(s.duration_minutes) || 60),
+        sum +
+        (Number(s.actual_duration_minutes) || Number(s.duration_minutes) || 60),
       0
     );
     const totalAttendees = filteredTeachingLogs.reduce((sum, s) => {
@@ -904,7 +920,9 @@ export default function SuperAdmin() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `tutor-teaching-logs-${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `tutor-teaching-logs-${new Date()
+      .toISOString()
+      .slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1502,8 +1520,14 @@ export default function SuperAdmin() {
 
       toast.success(
         mailResult.emailSent
-          ? `Approved schedule & emailed Invoice ${invoiceNumber} (${formatNaira(finalAmount)}) to ${recipientName}.`
-          : `Approved schedule & pushed Invoice ${invoiceNumber} (${formatNaira(finalAmount)}) to ${recipientName}'s dashboard.${mailResult.reason ? ` (${mailResult.reason})` : ""}`,
+          ? `Approved schedule & emailed Invoice ${invoiceNumber} (${formatNaira(
+              finalAmount
+            )}) to ${recipientName}.`
+          : `Approved schedule & pushed Invoice ${invoiceNumber} (${formatNaira(
+              finalAmount
+            )}) to ${recipientName}'s dashboard.${
+              mailResult.reason ? ` (${mailResult.reason})` : ""
+            }`,
         "Invoice Issued",
         5000
       );
@@ -1526,7 +1550,10 @@ export default function SuperAdmin() {
         inv.receipt_number || `RCP-${inv.invoice_number.replace(/^INV-/, "")}`;
       const manualRef =
         inv.paystack_reference ||
-        `MANUAL-${Date.now()}-${inv.id.replace(/-/g, "").slice(0, 6).toUpperCase()}`;
+        `MANUAL-${Date.now()}-${inv.id
+          .replace(/-/g, "")
+          .slice(0, 6)
+          .toUpperCase()}`;
 
       const { error: invErr } = await supabase
         .from("invoices")
@@ -1566,7 +1593,9 @@ export default function SuperAdmin() {
 
       await loadAdminData();
       toast.success(
-        `Marked ${inv.invoice_number} as PAID (${receiptNumber}) and activated ${inv.student_name || "student"}'s enrollment.`,
+        `Marked ${inv.invoice_number} as PAID (${receiptNumber}) and activated ${
+          inv.student_name || "student"
+        }'s enrollment.`,
         "Payment Confirmed",
         5000
       );
@@ -1583,7 +1612,11 @@ export default function SuperAdmin() {
   async function handleCancelInvoice(inv) {
     const confirmed = await confirm({
       title: `Cancel Invoice ${inv.invoice_number}?`,
-      message: `Cancel this unpaid invoice of ${formatNaira(inv.amount_ngn)} for ${inv.student_name || "this student"}? They will no longer be able to pay it.`,
+      message: `Cancel this unpaid invoice of ${formatNaira(
+        inv.amount_ngn
+      )} for ${
+        inv.student_name || "this student"
+      }? They will no longer be able to pay it.`,
       confirmText: "Cancel Invoice",
       tone: "danger",
     });
@@ -1683,7 +1716,9 @@ export default function SuperAdmin() {
         prev.map((u) => (u.id === targetUser.id ? { ...u, role: nextRole } : u))
       );
       toast.success(
-        `Updated ${targetUser.full_name || targetUser.email || "user"} to ${nextRole.replace("_", " ")}.`,
+        `Updated ${
+          targetUser.full_name || targetUser.email || "user"
+        } to ${nextRole.replace("_", " ")}.`,
         "Role Updated"
       );
     } catch (err) {
@@ -1694,6 +1729,72 @@ export default function SuperAdmin() {
       );
     } finally {
       setUpdatingId(null);
+    }
+  }
+
+  async function handleDeleteUser(targetUser) {
+    if (targetUser.id === user?.id) {
+      toast.warning(
+        "You cannot delete your own logged-in account.",
+        "Action Blocked"
+      );
+      return;
+    }
+
+    if (targetUser.role === "super_admin" && !isSuperAdmin) {
+      toast.warning(
+        "Only a Super Admin can delete another Super Admin.",
+        "Permission Required"
+      );
+      return;
+    }
+
+    const label = targetUser.full_name || targetUser.email || "this user";
+    const ok = await confirm({
+      title: `Permanently delete ${label}?`,
+      message:
+        "This permanently removes their login account, profile, enrollments, and linked records. This action cannot be undone.",
+      confirmText: "Delete User",
+      tone: "danger",
+    });
+    if (!ok) return;
+
+    setDeletingUserId(targetUser.id);
+
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (!session?.access_token) {
+        throw new Error("Your admin session expired. Please sign in again.");
+      }
+
+      const res = await fetch("/api/admin/delete-user", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`,
+        },
+        body: JSON.stringify({ userId: targetUser.id }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || "Could not delete user.");
+      }
+
+      if (selectedStudentId === targetUser.id) {
+        setSelectedStudentId(null);
+      }
+      setUsers((prev) => prev.filter((u) => u.id !== targetUser.id));
+      await loadAdminData();
+
+      toast.success(`${label} has been permanently deleted.`, "User Deleted");
+    } catch (err) {
+      toast.error(err.message || "Could not delete user.", "Delete Failed");
+    } finally {
+      setDeletingUserId(null);
     }
   }
 
@@ -1853,7 +1954,9 @@ export default function SuperAdmin() {
               className="w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl border border-navy/15 text-navy/75 text-xs font-bold hover:border-gold hover:text-navy transition-colors"
             >
               <RefreshCw
-                className={`w-3.5 h-3.5 text-gold ${loading ? "animate-spin" : ""}`}
+                className={`w-3.5 h-3.5 text-gold ${
+                  loading ? "animate-spin" : ""
+                }`}
               />
               Refresh Data
             </button>
@@ -1885,7 +1988,9 @@ export default function SuperAdmin() {
                 className="p-2 rounded-xl bg-white border border-navy/15 text-navy"
               >
                 <RefreshCw
-                  className={`w-4 h-4 text-gold ${loading ? "animate-spin" : ""}`}
+                  className={`w-4 h-4 text-gold ${
+                    loading ? "animate-spin" : ""
+                  }`}
                 />
               </button>
             </div>
@@ -1950,7 +2055,8 @@ export default function SuperAdmin() {
                     onClick={() => setActiveSection("logs")}
                     className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white/10 text-cream text-xs sm:text-sm font-bold hover:bg-white/20"
                   >
-                    <ClipboardList className="w-4 h-4 text-gold" /> Teaching Logs
+                    <ClipboardList className="w-4 h-4 text-gold" /> Teaching
+                    Logs
                   </button>
                   <button
                     type="button"
@@ -3206,7 +3312,10 @@ export default function SuperAdmin() {
                         ).length;
 
                         return (
-                          <tr key={sess.id} className="hover:bg-cream/40 align-top">
+                          <tr
+                            key={sess.id}
+                            className="hover:bg-cream/40 align-top"
+                          >
                             <td className="py-3.5 pr-4 whitespace-nowrap">
                               <p className="font-bold text-navy text-xs sm:text-sm">
                                 {tutorName}
@@ -3606,6 +3715,12 @@ export default function SuperAdmin() {
                         const isSelf = account.id === user?.id;
                         const roleKey = account.role || "student";
                         const isStudentAccount = roleKey === "student";
+                        const canDeleteAccount =
+                          !isSelf &&
+                          (roleKey !== "super_admin" || isSuperAdmin);
+                        const isRowBusy =
+                          updatingId === account.id ||
+                          deletingUserId === account.id;
                         const levelText = formatStudentLevel(
                           account.class_level,
                           account.exam_focus,
@@ -3642,7 +3757,10 @@ export default function SuperAdmin() {
                               <p>{levelText || "—"}</p>
                               {hasGuardian && (
                                 <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-cream border border-navy/10 text-[10px] font-semibold text-navy">
-                                  Guardian: {account.parent_name || account.parent_email || account.parent_phone}
+                                  Guardian:{" "}
+                                  {account.parent_name ||
+                                    account.parent_email ||
+                                    account.parent_phone}
                                 </span>
                               )}
                             </td>
@@ -3681,7 +3799,7 @@ export default function SuperAdmin() {
                                   </button>
                                 )}
                                 <select
-                                  disabled={isSelf || updatingId === account.id}
+                                  disabled={isSelf || isRowBusy}
                                   value={roleKey}
                                   onChange={(e) =>
                                     handleRoleChange(account, e.target.value)
@@ -3697,6 +3815,21 @@ export default function SuperAdmin() {
                                     </option>
                                   )}
                                 </select>
+                                {canDeleteAccount && (
+                                  <button
+                                    type="button"
+                                    disabled={isRowBusy}
+                                    onClick={() => handleDeleteUser(account)}
+                                    className="p-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-45 transition-colors"
+                                    title={`Delete ${
+                                      account.full_name ||
+                                      account.email ||
+                                      "user"
+                                    }`}
+                                  >
+                                    <Trash2 className="w-4 h-4" />
+                                  </button>
+                                )}
                               </div>
                             </td>
                           </tr>
@@ -4148,7 +4281,9 @@ export default function SuperAdmin() {
                 <Send className="w-4 h-4 text-gold" />
                 {sendingInvoice
                   ? "Sending Invoice..."
-                  : `Approve & Push Invoice (${formatNaira(invoiceDraft.amountNgn)})`}
+                  : `Approve & Push Invoice (${formatNaira(
+                      invoiceDraft.amountNgn
+                    )})`}
               </button>
             </div>
           </form>
