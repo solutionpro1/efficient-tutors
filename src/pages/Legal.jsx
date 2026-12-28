@@ -95,7 +95,7 @@ export default function Legal() {
               OTPs, tuition invoices, and official payment receipts.
             </li>
             <li>
-              <strong>Jitsi Meet:</strong> In-browser live video classrooms.
+              <strong>Google Meet (Google Workspace):</strong> Live online video classrooms hosted for enrolled students and assigned tutors.
             </li>
             <li>
               <strong>Cloudflare Turnstile:</strong> Automated bot and spam

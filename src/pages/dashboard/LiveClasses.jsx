@@ -19,6 +19,9 @@ import {
   ClipboardList,
   Check,
   Pencil,
+  Copy,
+  Link2,
+  ShieldCheck,
 } from "lucide-react";
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthContext";
@@ -63,6 +66,81 @@ function getDefaultDateTimeLocal() {
   return local.toISOString().slice(0, 16);
 }
 
+/**
+ * Validates and normalizes a Google Meet URL or room code (e.g. abc-defg-hij).
+ * Returns { ok, url, code, error }
+ */
+function parseGoogleMeetLink(raw = "") {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) {
+    return { ok: false, url: "", code: "", error: "Google Meet link is required." };
+  }
+
+  // Allow pasting bare room code like "abc-defg-hij"
+  const bareCodeMatch = trimmed.match(/^([a-z]{3}-[a-z]{4}-[a-z]{3})$/i);
+  if (bareCodeMatch) {
+    const code = bareCodeMatch[1].toLowerCase();
+    return {
+      ok: true,
+      url: `https://meet.google.com/${code}`,
+      code,
+      error: "",
+    };
+  }
+
+  const withProto = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : `https://${trimmed}`;
+
+  try {
+    const parsed = new URL(withProto);
+    if (!parsed.hostname.toLowerCase().endsWith("meet.google.com")) {
+      return {
+        ok: false,
+        url: "",
+        code: "",
+        error: "Please enter a valid Google Meet URL (https://meet.google.com/xxx-xxxx-xxx).",
+      };
+    }
+
+    const cleanPath = parsed.pathname.replace(/^\/+|\/+$/g, "");
+    if (!cleanPath || cleanPath.toLowerCase() === "new") {
+      return {
+        ok: false,
+        url: "",
+        code: "",
+        error:
+          "Please paste the actual room link (e.g. https://meet.google.com/abc-defg-hij), not meet.google.com/new.",
+      };
+    }
+
+    if (cleanPath.toLowerCase().startsWith("lookup/")) {
+      return {
+        ok: false,
+        url: "",
+        code: "",
+        error:
+          "Workspace nickname links (/lookup/...) block external Gmail students. Use a standard meet.google.com/xxx-xxxx-xxx link instead.",
+      };
+    }
+
+    const code = cleanPath.split("/")[0].toLowerCase();
+    return {
+      ok: true,
+      url: `https://meet.google.com/${code}`,
+      code,
+      error: "",
+    };
+  } catch {
+    return {
+      ok: false,
+      url: "",
+      code: "",
+      error: "Invalid link format. Paste a Google Meet link like https://meet.google.com/abc-defg-hij.",
+    };
+  }
+}
+
 export default function LiveClasses() {
   const { user, profile, loading: authLoading } = useAuth();
   const { toast, confirm } = useToast();
@@ -84,6 +162,10 @@ export default function LiveClasses() {
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState(null);
 
+  // Quick Edit / Attach Google Meet Link modal
+  const [linkModal, setLinkModal] = useState(null); // { session, url }
+  const [savingLink, setSavingLink] = useState(false);
+
   // End-Class 10-Second Attendance & Summary Modal state
   const [endModal, setEndModal] = useState(null);
   const [loadingRoster, setLoadingRoster] = useState(false);
@@ -100,6 +182,8 @@ export default function LiveClasses() {
     group_class_id: "",
     subject_name: "",
     title: "",
+    meeting_url: "",
+    save_as_default_link: true,
     scheduled_at: getDefaultDateTimeLocal(),
     duration_minutes: 60,
     start_immediately: false,
@@ -121,7 +205,7 @@ export default function LiveClasses() {
         let plansQuery = supabase
           .from("student_course_plans")
           .select(
-            "id, student_id, student_name, subject_name, class_level, duration_minutes, status, assigned_tutor_id"
+            "id, student_id, student_name, subject_name, class_level, duration_minutes, status, assigned_tutor_id, default_meeting_url"
           )
           .in("status", ["active", "confirmed"])
           .order("student_name", { ascending: true });
@@ -213,7 +297,7 @@ export default function LiveClasses() {
     fetchData();
   }, [fetchData]);
 
-  // Auto-open classroom when deep-linked from Dashboard (?join=<sessionId>)
+  // Auto-select classroom command bar when deep-linked from Dashboard (?join=<sessionId>)
   useEffect(() => {
     const joinId = searchParams.get("join");
     if (!joinId || loading || sessions.length === 0) return;
@@ -232,6 +316,43 @@ export default function LiveClasses() {
   const selectedOneOnOnePlan = useMemo(() => {
     return oneOnOnePlans.find((p) => p.id === form.plan_id) || null;
   }, [oneOnOnePlans, form.plan_id]);
+
+  // Find saved default Google Meet link (or most recently used link for that class/plan)
+  const suggestedMeetUrl = useMemo(() => {
+    if (form.mode === "one_on_one") {
+      if (selectedOneOnOnePlan?.default_meeting_url) {
+        return selectedOneOnOnePlan.default_meeting_url;
+      }
+      const recent = [...sessions]
+        .reverse()
+        .find((s) => s.plan_id === form.plan_id && s.meeting_url);
+      return recent?.meeting_url || "";
+    }
+
+    if (selectedGroupClass?.default_meeting_url) {
+      return selectedGroupClass.default_meeting_url;
+    }
+    const recent = [...sessions]
+      .reverse()
+      .find((s) => s.group_class_id === form.group_class_id && s.meeting_url);
+    return recent?.meeting_url || "";
+  }, [
+    form.mode,
+    form.plan_id,
+    form.group_class_id,
+    selectedOneOnOnePlan,
+    selectedGroupClass,
+    sessions,
+  ]);
+
+  // Auto-fill meeting URL whenever the selected target changes while the scheduler is open
+  useEffect(() => {
+    if (!showForm) return;
+    setForm((prev) => ({
+      ...prev,
+      meeting_url: suggestedMeetUrl,
+    }));
+  }, [showForm, form.mode, form.group_class_id, form.plan_id, suggestedMeetUrl]);
 
   // Subject dropdown options for the chosen Program / General Class
   const groupSubjectOptions = useMemo(() => {
@@ -318,8 +439,40 @@ export default function LiveClasses() {
       title: "",
       scheduled_at: getDefaultDateTimeLocal(),
       start_immediately: false,
+      save_as_default_link: true,
     }));
     setShowForm(true);
+  }
+
+  function launchGoogleMeetTab(session) {
+    if (!session?.meeting_url) {
+      if (isStaff && (isAdmin || session?.tutor_id === user.id)) {
+        setLinkModal({ session, url: "" });
+        toast.info(
+          "Attach a Google Meet link to launch this classroom.",
+          "Meet Link Needed"
+        );
+      } else {
+        toast.warning(
+          "Your tutor hasn't attached the Google Meet link yet. Please check again shortly.",
+          "Link Pending"
+        );
+      }
+      return;
+    }
+
+    setActiveRoom(session);
+    window.open(session.meeting_url, "_blank", "noopener,noreferrer");
+  }
+
+  async function handleCopyLink(url) {
+    if (!url) return;
+    try {
+      await navigator.clipboard.writeText(url);
+      toast.success("Google Meet link copied to clipboard.", "Link Copied");
+    } catch {
+      toast.info(url, "Google Meet Link");
+    }
   }
 
   async function handleSchedule(e) {
@@ -349,13 +502,15 @@ export default function LiveClasses() {
       return;
     }
 
+    const parsedMeet = parseGoogleMeetLink(form.meeting_url);
+    if (!parsedMeet.ok) {
+      toast.error(parsedMeet.error, "Invalid Google Meet Link");
+      return;
+    }
+
     setSaving(true);
 
     try {
-      const slug = `EfficientTutors-${Date.now()}-${Math.random()
-        .toString(36)
-        .slice(2, 7)}`;
-
       const scheduledIso = form.start_immediately
         ? new Date().toISOString()
         : new Date(form.scheduled_at).toISOString();
@@ -372,7 +527,8 @@ export default function LiveClasses() {
             class_title: `${selectedOneOnOnePlan.subject_name} (1-on-1)`,
             group_class_id: null,
             title: cleanTitle,
-            room_name: slug,
+            room_name: parsedMeet.code,
+            meeting_url: parsedMeet.url,
             scheduled_at: scheduledIso,
             duration_minutes:
               Number(form.duration_minutes) ||
@@ -394,7 +550,8 @@ export default function LiveClasses() {
             student_id: null,
             student_name: null,
             title: cleanTitle,
-            room_name: slug,
+            room_name: parsedMeet.code,
+            meeting_url: parsedMeet.url,
             scheduled_at: scheduledIso,
             duration_minutes: Number(form.duration_minutes) || 60,
             status: form.start_immediately ? "live" : "scheduled",
@@ -408,18 +565,58 @@ export default function LiveClasses() {
 
       if (insErr) throw insErr;
 
+      // Best-effort save as reusable default link on the parent plan/class
+      if (form.save_as_default_link) {
+        if (
+          isPrivate &&
+          selectedOneOnOnePlan.default_meeting_url !== parsedMeet.url
+        ) {
+          const { error: defErr } = await supabase
+            .from("student_course_plans")
+            .update({ default_meeting_url: parsedMeet.url })
+            .eq("id", selectedOneOnOnePlan.id);
+          if (!defErr) {
+            setOneOnOnePlans((prev) =>
+              prev.map((p) =>
+                p.id === selectedOneOnOnePlan.id
+                  ? { ...p, default_meeting_url: parsedMeet.url }
+                  : p
+              )
+            );
+          }
+        } else if (
+          !isPrivate &&
+          selectedGroupClass.default_meeting_url !== parsedMeet.url
+        ) {
+          const { error: defErr } = await supabase
+            .from("group_classes")
+            .update({ default_meeting_url: parsedMeet.url })
+            .eq("id", selectedGroupClass.id);
+          if (!defErr) {
+            setGroupClasses((prev) =>
+              prev.map((c) =>
+                c.id === selectedGroupClass.id
+                  ? { ...c, default_meeting_url: parsedMeet.url }
+                  : c
+              )
+            );
+          }
+        }
+      }
+
       setSessions((prev) => [created, ...prev]);
       setShowForm(false);
 
       toast.success(
         form.start_immediately
-          ? `"${created.title}" is now LIVE! Enrolled students can join immediately.`
-          : `Scheduled "${created.title}" cleanly.`,
+          ? `"${created.title}" is now LIVE on Google Meet! Enrolled students can join immediately.`
+          : `Scheduled "${created.title}" with Google Meet.`,
         form.start_immediately ? "Classroom Live" : "Session Scheduled"
       );
 
       if (form.start_immediately) {
         setActiveRoom(created);
+        window.open(created.meeting_url, "_blank", "noopener,noreferrer");
       }
     } catch (err) {
       toast.error(
@@ -432,6 +629,15 @@ export default function LiveClasses() {
   }
 
   async function handleGoLive(session) {
+    if (!session.meeting_url) {
+      setLinkModal({ session, url: "" });
+      toast.info(
+        "Paste your Google Meet link first to go live.",
+        "Meet Link Required"
+      );
+      return;
+    }
+
     setBusyId(session.id);
     try {
       const { error: err } = await supabase
@@ -447,9 +653,10 @@ export default function LiveClasses() {
       );
       setActiveRoom(updated);
       toast.success(
-        `"${session.title}" is now LIVE.`,
+        `"${session.title}" is now LIVE on Google Meet.`,
         "Classroom Live"
       );
+      window.open(updated.meeting_url, "_blank", "noopener,noreferrer");
     } catch (err) {
       toast.error(
         err.message || "Could not start live class.",
@@ -457,6 +664,50 @@ export default function LiveClasses() {
       );
     } finally {
       setBusyId(null);
+    }
+  }
+
+  async function handleSaveLinkModal(e) {
+    e.preventDefault();
+    if (!linkModal?.session) return;
+
+    const parsedMeet = parseGoogleMeetLink(linkModal.url);
+    if (!parsedMeet.ok) {
+      toast.error(parsedMeet.error, "Invalid Google Meet Link");
+      return;
+    }
+
+    setSavingLink(true);
+    try {
+      const target = linkModal.session;
+      const { error: err } = await supabase
+        .from("live_sessions")
+        .update({
+          meeting_url: parsedMeet.url,
+          room_name: parsedMeet.code,
+        })
+        .eq("id", target.id);
+
+      if (err) throw err;
+
+      const updated = {
+        ...target,
+        meeting_url: parsedMeet.url,
+        room_name: parsedMeet.code,
+      };
+      setSessions((prev) =>
+        prev.map((s) => (s.id === target.id ? updated : s))
+      );
+      if (activeRoom?.id === target.id) {
+        setActiveRoom(updated);
+      }
+
+      setLinkModal(null);
+      toast.success("Google Meet link updated.", "Link Saved");
+    } catch (err) {
+      toast.error(err.message || "Could not save Meet link.", "Save Failed");
+    } finally {
+      setSavingLink(false);
     }
   }
 
@@ -478,7 +729,6 @@ export default function LiveClasses() {
       attendees: existingAttendees,
     });
 
-    // If attendees were already saved, keep them; otherwise fetch active roster
     if (existingAttendees.length > 0) return;
 
     if (session.session_type === "one_on_one") {
@@ -652,6 +902,9 @@ export default function LiveClasses() {
             <h1 className="text-2xl sm:text-3xl font-bold text-navy">
               Live Online Classrooms
             </h1>
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-navy/5 border border-navy/10 text-navy text-[11px] font-bold">
+              <Video className="w-3.5 h-3.5 text-gold" /> Google Meet
+            </span>
             {liveCount > 0 && (
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold">
                 <Radio className="w-3.5 h-3.5 animate-pulse" /> {liveCount} Live
@@ -661,8 +914,8 @@ export default function LiveClasses() {
           </div>
           <p className="text-xs sm:text-sm text-ink/70 mt-1">
             {isStaff
-              ? "Schedule, launch, and log attendance for your assigned 1-on-1 students, Exam Programs, and General Classes."
-              : "Join live classrooms and review past session summaries for your active 1-on-1 plans and cohorts."}
+              ? "Schedule, launch Google Meet rooms, and log attendance for your assigned 1-on-1 students, Exam Programs, and General Classes."
+              : "Join your live Google Meet classrooms and review past session summaries for your active 1-on-1 plans and cohorts."}
           </p>
         </div>
 
@@ -678,17 +931,22 @@ export default function LiveClasses() {
         )}
       </div>
 
-      {/* Embedded In-Browser Classroom */}
+      {/* Active Google Meet Classroom Command Card */}
       {activeRoom && (
-        <div className="bg-navy rounded-3xl overflow-hidden border border-gold/40 shadow-2xl">
-          <div className="px-5 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 bg-navy text-cream border-b border-white/10">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <Radio className="w-4 h-4 text-emerald-400 animate-pulse shrink-0" />
+        <div className="bg-navy text-cream rounded-3xl overflow-hidden border border-gold/40 shadow-2xl p-6 sm:p-7 space-y-5">
+          <div className="flex flex-wrap items-start justify-between gap-4">
+            <div className="flex items-start gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-2xl bg-emerald-500/20 border border-emerald-400/40 flex items-center justify-center shrink-0">
+                <Radio className="w-5 h-5 text-emerald-400 animate-pulse" />
+              </div>
               <div className="min-w-0">
-                <p className="font-bold text-sm sm:text-base truncate">
+                <span className="text-[11px] uppercase tracking-widest text-gold font-bold">
+                  Active Google Meet Session
+                </span>
+                <h2 className="text-xl sm:text-2xl font-bold text-white leading-snug">
                   {activeRoom.title}
-                </p>
-                <p className="text-[11px] text-gold truncate">
+                </h2>
+                <p className="text-xs sm:text-sm text-cream/75 mt-0.5">
                   {activeRoom.class_title || "Live Classroom"}
                   {activeRoom.subject_name
                     ? ` • ${activeRoom.subject_name}`
@@ -701,17 +959,58 @@ export default function LiveClasses() {
               </div>
             </div>
 
+            <button
+              type="button"
+              onClick={() => setActiveRoom(null)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-cream text-xs font-bold shrink-0"
+            >
+              <X className="w-4 h-4" /> Dismiss Panel
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-white/5 border border-white/10">
+            <div className="min-w-0">
+              <p className="text-[11px] uppercase tracking-wider text-gold font-bold">
+                Google Meet Room URL
+              </p>
+              <p className="text-xs sm:text-sm font-mono text-cream/90 truncate mt-0.5">
+                {activeRoom.meeting_url || "No Google Meet link attached yet"}
+              </p>
+            </div>
+
             <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <a
-                href={`https://meet.jit.si/${activeRoom.room_name}#userInfo.displayName="${encodeURIComponent(
-                  displayName
-                )}"`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-cream text-xs font-bold"
-              >
-                <ExternalLink className="w-3.5 h-3.5 text-gold" /> Fullscreen
-              </a>
+              {activeRoom.meeting_url ? (
+                <>
+                  <a
+                    href={activeRoom.meeting_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white text-xs sm:text-sm font-bold transition-colors"
+                  >
+                    <ExternalLink className="w-4 h-4" /> Launch Google Meet
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyLink(activeRoom.meeting_url)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-cream text-xs font-bold"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-gold" /> Copy Link
+                  </button>
+                </>
+              ) : (
+                isStaff &&
+                (isAdmin || activeRoom.tutor_id === user.id) && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLinkModal({ session: activeRoom, url: "" })
+                    }
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gold text-navy text-xs font-bold"
+                  >
+                    <Link2 className="w-4 h-4" /> Attach Meet Link
+                  </button>
+                )
+              )}
 
               {isStaff &&
                 (isAdmin || activeRoom.tutor_id === user.id) &&
@@ -719,32 +1018,28 @@ export default function LiveClasses() {
                   <button
                     type="button"
                     onClick={() => openEndClassModal(activeRoom)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-gold text-navy hover:opacity-95 text-xs font-bold"
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gold text-navy hover:opacity-95 text-xs sm:text-sm font-bold"
                   >
-                    <ClipboardList className="w-3.5 h-3.5" /> End &amp; Log
-                    Class
+                    <ClipboardList className="w-4 h-4" /> End &amp; Log Class
                   </button>
                 )}
-
-              <button
-                type="button"
-                onClick={() => setActiveRoom(null)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
-              >
-                <X className="w-4 h-4" /> Leave
-              </button>
             </div>
           </div>
-          <div className="w-full h-[70vh] min-h-[480px] bg-black">
-            <iframe
-              src={`https://meet.jit.si/${activeRoom.room_name}#userInfo.displayName="${encodeURIComponent(
-                displayName
-              )}"`}
-              title={activeRoom.title}
-              allow="camera; microphone; fullscreen; display-capture; autoplay"
-              className="w-full h-full border-0"
-            />
-          </div>
+
+          {isStaff && (
+            <p className="text-[11px] sm:text-xs text-cream/70 flex items-start gap-2">
+              <ShieldCheck className="w-4 h-4 text-gold shrink-0 mt-0.5" />
+              <span>
+                Keep this tab open during class. Inside Google Meet, turn off{" "}
+                <strong className="text-white">Quick Access</strong> under Host
+                Controls and choose{" "}
+                <strong className="text-white">End call for everyone</strong>{" "}
+                when finished—then click{" "}
+                <strong className="text-gold">End &amp; Log Class</strong> right
+                here to record attendance and payroll hours.
+              </span>
+            </p>
+          )}
         </div>
       )}
 
@@ -757,7 +1052,7 @@ export default function LiveClasses() {
           <div className="flex items-start justify-between gap-3">
             <div>
               <span className="text-xs uppercase tracking-widest text-gold font-bold">
-                Scoped Classroom Scheduler
+                Google Meet Classroom Scheduler
               </span>
               <h2 className="text-xl font-bold text-navy mt-0.5">
                 Schedule or Launch a Live Session
@@ -932,6 +1227,58 @@ export default function LiveClasses() {
             </div>
           )}
 
+          {/* Google Meet Room Link Box */}
+          <div className="p-4 rounded-2xl bg-cream/70 border border-navy/10 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-navy flex items-center gap-1.5">
+                <Link2 className="w-3.5 h-3.5 text-gold" /> Google Meet Room
+                Link *
+              </label>
+              <a
+                href="https://meet.google.com/new"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-navy text-cream text-[11px] font-bold hover:bg-navy-light transition-colors"
+              >
+                <ExternalLink className="w-3 h-3 text-gold" /> Create New Meet
+                Link
+              </a>
+            </div>
+
+            <input
+              type="text"
+              required
+              placeholder="https://meet.google.com/abc-defg-hij (or paste code abc-defg-hij)"
+              value={form.meeting_url}
+              onChange={(e) =>
+                setForm((prev) => ({ ...prev, meeting_url: e.target.value }))
+              }
+              className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 bg-white text-sm font-mono text-navy focus:outline-none focus:border-gold"
+            />
+
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink/65">
+              <span>
+                {suggestedMeetUrl
+                  ? "Auto-filled from your saved classroom Meet link. You can keep it or paste a new one."
+                  : "Click 'Create New Meet Link', copy the meet.google.com/xxx-xxxx-xxx URL, and paste it here."}
+              </span>
+              <label className="inline-flex items-center gap-1.5 font-semibold text-navy cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={form.save_as_default_link}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      save_as_default_link: e.target.checked,
+                    }))
+                  }
+                  className="w-3.5 h-3.5 accent-navy rounded"
+                />
+                Remember for future classes
+              </label>
+            </div>
+          </div>
+
           {/* Session Details */}
           <div className="grid sm:grid-cols-3 gap-4">
             <div className="sm:col-span-1">
@@ -1001,7 +1348,7 @@ export default function LiveClasses() {
               }
               className="w-4 h-4 accent-navy rounded"
             />
-            Start LIVE immediately and open classroom right now
+            Start LIVE immediately and open Google Meet right now
           </label>
 
           <div className="flex flex-wrap items-center gap-3 pt-2 border-t border-navy/10">
@@ -1016,9 +1363,9 @@ export default function LiveClasses() {
             >
               <Video className="w-4 h-4 text-gold" />
               {saving
-                ? "Creating Room..."
+                ? "Saving..."
                 : form.start_immediately
-                ? "Launch Live Room Now"
+                ? "Launch Google Meet Now"
                 : "Schedule Live Session"}
             </button>
             <button
@@ -1098,7 +1445,7 @@ export default function LiveClasses() {
           <p className="text-sm text-ink/70 max-w-md mx-auto">
             {sessions.length === 0
               ? isStaff
-                ? "Click 'Schedule Live Class' above to launch a private 1-on-1 session or a group cohort classroom."
+                ? "Click 'Schedule Live Class' above to launch a private 1-on-1 session or a group cohort classroom on Google Meet."
                 : "Your tutor will schedule your 1-on-1 or group live classes here. Check back before your next appointment slot."
               : "Try switching between Active & Upcoming, Ended & Logs, or All tracks."}
           </p>
@@ -1197,6 +1544,21 @@ export default function LiveClasses() {
                           : ""}
                       </span>
                     </p>
+
+                    {!isEnded && (
+                      <p className="flex items-center gap-1.5 pt-0.5">
+                        <Link2 className="w-3.5 h-3.5 text-gold shrink-0" />
+                        {session.meeting_url ? (
+                          <span className="font-mono text-[11px] text-navy/80 truncate">
+                            {session.meeting_url.replace(/^https?:\/\//, "")}
+                          </span>
+                        ) : (
+                          <span className="text-amber-700 font-semibold">
+                            Google Meet link not attached yet
+                          </span>
+                        )}
+                      </p>
+                    )}
                   </div>
 
                   {/* Ended Session Summary & Attendance Recap */}
@@ -1252,18 +1614,31 @@ export default function LiveClasses() {
                 {/* Action Footer */}
                 <div className="space-y-2.5 pt-3 border-t border-navy/10">
                   {!isEnded && (
-                    <button
-                      type="button"
-                      onClick={() => setActiveRoom(session)}
-                      className={`w-full py-2.5 rounded-xl text-sm font-bold transition-colors flex items-center justify-center gap-2 ${
-                        isLive
-                          ? "bg-emerald-700 hover:bg-emerald-800 text-white"
-                          : "bg-navy hover:bg-navy-light text-cream"
-                      }`}
-                    >
-                      <Video className="w-4 h-4 text-gold" />
-                      {isLive ? "Join Live Classroom Now" : "Enter Classroom"}
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => launchGoogleMeetTab(session)}
+                        className={`flex-1 py-2.5 px-3 rounded-xl text-sm font-bold transition-colors flex items-center justify-center gap-2 ${
+                          isLive
+                            ? "bg-emerald-700 hover:bg-emerald-800 text-white"
+                            : "bg-navy hover:bg-navy-light text-cream"
+                        }`}
+                      >
+                        <ExternalLink className="w-4 h-4 text-gold" />
+                        {isLive ? "Join Google Meet Now" : "Open Google Meet"}
+                      </button>
+
+                      {session.meeting_url && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyLink(session.meeting_url)}
+                          className="p-2.5 rounded-xl border border-navy/15 text-navy hover:border-gold transition-colors"
+                          title="Copy Google Meet link"
+                        >
+                          <Copy className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   {isStaff && canManage && (
@@ -1275,7 +1650,22 @@ export default function LiveClasses() {
                           onClick={() => handleGoLive(session)}
                           className="flex-1 py-1.5 rounded-lg bg-emerald-50 text-emerald-700 font-bold hover:bg-emerald-100 disabled:opacity-50"
                         >
-                          Go Live &amp; Join
+                          Go Live &amp; Open
+                        </button>
+                      )}
+                      {!isEnded && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setLinkModal({
+                              session,
+                              url: session.meeting_url || "",
+                            })
+                          }
+                          className="px-2.5 py-1.5 rounded-lg border border-navy/15 text-navy font-bold hover:border-gold"
+                          title="Attach or change Google Meet link"
+                        >
+                          <Link2 className="w-3.5 h-3.5" />
                         </button>
                       )}
                       {!isEnded ? (
@@ -1312,6 +1702,88 @@ export default function LiveClasses() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* ================= QUICK EDIT GOOGLE MEET LINK MODAL ================= */}
+      {linkModal && (
+        <div
+          className="fixed inset-0 z-50 bg-navy/60 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => !savingLink && setLinkModal(null)}
+        >
+          <form
+            onSubmit={handleSaveLinkModal}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-navy/10 space-y-4"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                  Google Meet Link
+                </span>
+                <h3 className="text-lg font-bold text-navy mt-0.5">
+                  Attach or Update Meet Room
+                </h3>
+                <p className="text-xs text-ink/70 mt-0.5">
+                  {linkModal.session.title}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLinkModal(null)}
+                className="text-navy/50 hover:text-navy"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <label className="text-xs font-bold uppercase tracking-wider text-navy/70">
+                  Meet URL or Code
+                </label>
+                <a
+                  href="https://meet.google.com/new"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 text-xs font-bold text-gold hover:underline"
+                >
+                  <ExternalLink className="w-3 h-3" /> Open meet.new
+                </a>
+              </div>
+              <input
+                type="text"
+                required
+                autoFocus
+                placeholder="https://meet.google.com/abc-defg-hij"
+                value={linkModal.url}
+                onChange={(e) =>
+                  setLinkModal((prev) =>
+                    prev ? { ...prev, url: e.target.value } : null
+                  )
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl border border-navy/15 font-mono text-sm text-navy focus:outline-none focus:border-gold"
+              />
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-navy/10">
+              <button
+                type="button"
+                disabled={savingLink}
+                onClick={() => setLinkModal(null)}
+                className="px-4 py-2 rounded-xl border border-navy/15 text-navy text-xs font-bold hover:border-gold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingLink}
+                className="px-5 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light disabled:opacity-50"
+              >
+                {savingLink ? "Saving..." : "Save Meet Link"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -1354,8 +1826,9 @@ export default function LiveClasses() {
             <div className="p-4 rounded-2xl bg-cream/70 border border-navy/10 space-y-3">
               <div className="flex items-center justify-between gap-2">
                 <p className="text-xs font-bold uppercase tracking-wider text-navy">
-                  Attendance ({endModal.attendees.filter((a) => a.present).length}
-                  /{endModal.attendees.length})
+                  Attendance (
+                  {endModal.attendees.filter((a) => a.present).length}/
+                  {endModal.attendees.length})
                 </p>
                 {endModal.attendees.length > 1 && (
                   <div className="flex items-center gap-2 text-[11px] font-bold">
