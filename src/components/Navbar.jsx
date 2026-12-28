@@ -9,6 +9,7 @@ import {
   Layers,
   Receipt,
   Video,
+  FolderOpen,
   ClipboardCheck,
   MessageSquare,
   LogOut,
@@ -85,6 +86,7 @@ export default function Navbar() {
         { name: "Admin Center", path: "/dashboard/admin", icon: Shield },
         { name: "Overview", path: "/dashboard", end: true, icon: LayoutDashboard },
         { name: "Live", path: "/dashboard/live", icon: Video },
+        { name: "Materials", path: "/dashboard/materials", icon: FolderOpen },
         { name: "Quizzes", path: "/dashboard/quizzes", icon: ClipboardCheck },
         { name: "Chat", path: "/dashboard/chat", icon: MessageSquare },
       ]
@@ -92,6 +94,7 @@ export default function Navbar() {
     ? [
         { name: "Workspace", path: "/dashboard", end: true, icon: LayoutDashboard },
         { name: "Live Classes", path: "/dashboard/live", icon: Video },
+        { name: "Materials", path: "/dashboard/materials", icon: FolderOpen },
         { name: "CBT Quizzes", path: "/dashboard/quizzes", icon: ClipboardCheck },
         { name: "Tutor Chat", path: "/dashboard/chat", icon: MessageSquare },
       ]
@@ -101,6 +104,7 @@ export default function Navbar() {
         { name: "1-on-1", path: "/dashboard/study-plan", icon: Calendar },
         { name: "Invoices", path: "/dashboard/invoices", icon: Receipt },
         { name: "Live", path: "/dashboard/live", icon: Video },
+        { name: "Materials", path: "/dashboard/materials", icon: FolderOpen },
         { name: "Quizzes", path: "/dashboard/quizzes", icon: ClipboardCheck },
         { name: "Chat", path: "/dashboard/chat", icon: MessageSquare },
       ];
@@ -197,7 +201,7 @@ export default function Navbar() {
   return (
     <header className="sticky top-0 z-40 bg-cream/95 backdrop-blur border-b border-navy/10 print:hidden">
       <div
-        className={`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 ${
+        className={`max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 ${
           isPortal ? "h-16" : "h-20"
         }`}
       >
@@ -224,7 +228,7 @@ export default function Navbar() {
 
         {/* Desktop Center Navigation */}
         {isPortal ? (
-          <nav className="hidden lg:flex items-center gap-1 bg-white/80 p-1 rounded-2xl border border-navy/10">
+          <nav className="hidden lg:flex items-center gap-0.5 xl:gap-1 bg-white/80 p-1 rounded-2xl border border-navy/10">
             {portalLinks.map((item) => {
               const Icon = item.icon;
               const isChatItem = item.path === "/dashboard/chat";
@@ -236,7 +240,7 @@ export default function Navbar() {
                   to={item.path}
                   end={item.end}
                   className={({ isActive }) =>
-                    `inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
+                    `inline-flex items-center gap-1 xl:gap-1.5 px-2 xl:px-2.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap transition-colors ${
                       isActive
                         ? "bg-navy text-cream shadow-sm"
                         : "text-navy/75 hover:text-navy hover:bg-navy/5"
@@ -281,12 +285,12 @@ export default function Navbar() {
         )}
 
         {/* Desktop Right Actions */}
-        <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+        <div className="hidden lg:flex items-center gap-2 shrink-0">
           {isPortal ? (
             <>
               <Link
                 to="/"
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-navy/70 hover:text-navy hover:bg-navy/5 transition-colors"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold text-navy/70 hover:text-navy hover:bg-navy/5 transition-colors"
                 title="View public website"
               >
                 <Globe className="w-3.5 h-3.5" /> Site
@@ -296,7 +300,7 @@ export default function Navbar() {
                 <span className="w-7 h-7 rounded-full bg-navy text-gold text-xs font-bold flex items-center justify-center">
                   {initials}
                 </span>
-                <div className="leading-tight">
+                <div className="leading-tight hidden xl:block">
                   <p className="text-xs font-bold text-navy max-w-[110px] truncate">
                     {displayName}
                   </p>

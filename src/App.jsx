@@ -25,6 +25,7 @@ import Invoices from "./pages/dashboard/Invoices";
 import Quizzes from "./pages/dashboard/Quizzes";
 import SuperAdmin from "./pages/dashboard/SuperAdmin";
 import LiveClasses from "./pages/dashboard/LiveClasses";
+import Materials from "./pages/dashboard/Materials";
 import Chat from "./pages/dashboard/Chat";
 
 export default function App() {
@@ -100,6 +101,16 @@ export default function App() {
                     <ProtectedRoute>
                       <PaidRoute>
                         <LiveClasses />
+                      </PaidRoute>
+                    </ProtectedRoute>
+                  }
+                />
+                <Route
+                  path="/dashboard/materials"
+                  element={
+                    <ProtectedRoute>
+                      <PaidRoute>
+                        <Materials />
                       </PaidRoute>
                     </ProtectedRoute>
                   }

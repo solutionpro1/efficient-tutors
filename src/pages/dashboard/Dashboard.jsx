@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import {
   BookOpen,
   Video,
+  FolderOpen,
   MessageSquare,
   ClipboardCheck,
   Shield,
@@ -361,7 +362,7 @@ export default function Dashboard() {
   }, [liveSessions]);
 
   const nextScheduledSession = useMemo(() => {
-    const cutoff = Date.now() - 2 * 60 * 60 * 1000; // keep sessions started within last 2h
+    const cutoff = Date.now() - 2 * 60 * 60 * 1000;
     return (
       liveSessions.find(
         (s) =>
@@ -752,6 +753,14 @@ export default function Dashboard() {
         cta: "Open Live Classes",
       },
       {
+        title: "Study Materials",
+        description:
+          "Upload PDF lecture notes, worksheets, past questions, or class replay links for your students.",
+        icon: FolderOpen,
+        to: "/dashboard/materials",
+        cta: "Share Materials",
+      },
+      {
         title: "Tutor Chat",
         description:
           "Respond to student questions, share revision tips, and follow up on homework.",
@@ -762,7 +771,7 @@ export default function Dashboard() {
       {
         title: "CBT Mock Quizzes",
         description:
-          "Create CSV-powered mock exams and review WAEC, JAMB, IGCSE, and SAT assessments.",
+          "Create CSV-powered mock exams and track student performance on the live scoreboard.",
         icon: ClipboardCheck,
         to: "/dashboard/quizzes",
         cta: "Open CBT Center",
@@ -798,7 +807,7 @@ export default function Dashboard() {
             <p className="text-xs sm:text-sm text-cream/75 max-w-xl">
               {isAdmin
                 ? "Jump into your Admin Control Center to manage subjects, programs, tutor assignments, and invoices—or launch any classroom below in one tap."
-                : "Launch any assigned 1-on-1 or group live classroom in one tap, check class rosters, and manage your timetable below."}
+                : "Launch any assigned 1-on-1 or group live classroom in one tap, share study materials, and manage your timetable below."}
             </p>
           </div>
 
@@ -811,6 +820,12 @@ export default function Dashboard() {
                 <Shield className="w-4 h-4" /> Open Admin Control Center
               </Link>
             )}
+            <Link
+              to="/dashboard/materials"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 text-cream text-xs sm:text-sm font-bold hover:bg-white/20 transition-colors"
+            >
+              <FolderOpen className="w-4 h-4 text-gold" /> Materials
+            </Link>
             <Link
               to="/dashboard/live"
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/10 text-cream text-xs sm:text-sm font-bold hover:bg-white/20 transition-colors"
@@ -890,7 +905,7 @@ export default function Dashboard() {
         </section>
 
         {/* Quick-Launch Tools */}
-        <section className="grid md:grid-cols-3 gap-5">
+        <section className="grid sm:grid-cols-2 lg:grid-cols-4 gap-5">
           {workspaceCards.map((card) => {
             const Icon = card.icon;
             return (
@@ -1248,6 +1263,16 @@ export default function Dashboard() {
       locked: !isPortalUnlocked,
     },
     {
+      title: "Study Materials",
+      description:
+        "Download lecture notes, worksheets, past questions, and class replays.",
+      icon: FolderOpen,
+      to: isPortalUnlocked ? "/dashboard/materials" : lockedDestination,
+      cta: isPortalUnlocked ? "Open Materials" : "Unlock Portal",
+      badge: isPortalUnlocked ? "Notes & Replays" : "Locked",
+      locked: !isPortalUnlocked,
+    },
+    {
       title: "CBT Practice Quizzes",
       description:
         "Sharpen your exam speed with timed WAEC, JAMB, IGCSE, and SAT mock tests.",
@@ -1305,7 +1330,7 @@ export default function Dashboard() {
           </h1>
           <p className="text-xs sm:text-sm text-cream/75 max-w-xl">
             {isPortalUnlocked
-              ? "Your learning portal is active. Manage your Programs, General Classes, and 1-on-1 sessions right here."
+              ? "Your learning portal is active. Manage your Programs, General Classes, 1-on-1 sessions, and study materials right here."
               : "Enroll in an Exam Program or General Class for instant access, or track your 1-on-1 approval below."}
           </p>
         </div>
@@ -1801,7 +1826,7 @@ export default function Dashboard() {
       </section>
 
       {/* Portal Learning Modules */}
-      <section className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <section className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {studentModules.map((mod) => {
           const Icon = mod.icon;
           return (
