@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { supabase } from "../lib/supabase";
 import { useToast } from "../lib/ToastContext";
+import UserAvatar from "./UserAvatar";
 
 const STATUS_BADGES = {
   active: "bg-emerald-50 text-emerald-800 border-emerald-200",
@@ -106,7 +107,9 @@ export default function Student360Drawer({
 
     supabase
       .from("quiz_attempts")
-      .select("id, quiz_id, score, total_questions, completed_at, quizzes(title, subject, exam_type)")
+      .select(
+        "id, quiz_id, score, total_questions, completed_at, quizzes(title, subject, exam_type)"
+      )
       .eq("student_id", student.id)
       .order("completed_at", { ascending: false })
       .limit(20)
@@ -125,14 +128,21 @@ export default function Student360Drawer({
     };
   }, [student?.id]);
 
-  // Close on Escape key
+  // Close on Escape key & lock background scroll while open
   useEffect(() => {
     if (!student) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+
     function onKeyDown(e) {
       if (e.key === "Escape") onClose?.();
     }
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [student, onClose]);
 
   const metrics = useMemo(() => {
@@ -219,39 +229,57 @@ export default function Student360Drawer({
       >
         {/* Top Sticky Header */}
         <div className="sticky top-0 z-10 bg-navy text-cream px-6 py-5 flex items-start justify-between gap-4 border-b border-white/10">
-          <div className="space-y-1.5 min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="px-2.5 py-0.5 rounded-full bg-gold text-navy text-[10px] font-extrabold uppercase tracking-wider">
-                Student 360°
-              </span>
-              {levelBadge && (
-                <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/10 text-cream text-[11px] font-semibold">
-                  <GraduationCap className="w-3 h-3 text-gold" />
-                  {levelBadge}
+          <div className="flex items-start gap-3.5 min-w-0">
+            <UserAvatar
+              src={student.avatar_url}
+              name={student.full_name}
+              email={student.email}
+              size="lg"
+              className="ring-2 ring-gold/50 mt-0.5"
+            />
+            <div className="space-y-1.5 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2.5 py-0.5 rounded-full bg-gold text-navy text-[10px] font-extrabold uppercase tracking-wider">
+                  Student 360°
                 </span>
-              )}
-            </div>
+                {levelBadge && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/10 text-cream text-[11px] font-semibold">
+                    <GraduationCap className="w-3 h-3 text-gold" />
+                    {levelBadge}
+                  </span>
+                )}
+              </div>
 
-            <h2 className="text-xl sm:text-2xl font-bold text-white truncate">
-              {student.full_name || "Unnamed Student"}
-            </h2>
+              <h2 className="text-xl sm:text-2xl font-bold text-white truncate">
+                {student.full_name || "Unnamed Student"}
+              </h2>
 
-            <div className="flex flex-wrap items-center gap-3 text-xs text-cream/75">
-              {student.email && (
-                <a
-                  href={`mailto:${student.email}`}
-                  className="inline-flex items-center gap-1 hover:text-gold"
-                >
-                  <Mail className="w-3.5 h-3.5 text-gold" />
-                  {student.email}
-                </a>
-              )}
-              {student.created_at && (
-                <span className="inline-flex items-center gap-1">
-                  <Calendar className="w-3.5 h-3.5 text-gold" />
-                  Joined {new Date(student.created_at).toLocaleDateString()}
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-3 text-xs text-cream/75">
+                {student.email && (
+                  <a
+                    href={`mailto:${student.email}`}
+                    className="inline-flex items-center gap-1 hover:text-gold"
+                  >
+                    <Mail className="w-3.5 h-3.5 text-gold" />
+                    {student.email}
+                  </a>
+                )}
+                {student.phone && (
+                  <a
+                    href={`tel:${student.phone}`}
+                    className="inline-flex items-center gap-1 hover:text-gold"
+                  >
+                    <Phone className="w-3.5 h-3.5 text-gold" />
+                    {student.phone}
+                  </a>
+                )}
+                {student.created_at && (
+                  <span className="inline-flex items-center gap-1">
+                    <Calendar className="w-3.5 h-3.5 text-gold" />
+                    Joined {new Date(student.created_at).toLocaleDateString()}
+                  </span>
+                )}
+              </div>
             </div>
           </div>
 
@@ -485,13 +513,24 @@ export default function Student360Drawer({
                         </span>
                       </div>
 
-                      <p className="text-xs text-navy/80 inline-flex items-center gap-1.5">
-                        <UserCheck className="w-3.5 h-3.5 text-gold" />
-                        <strong>Assigned Tutor:</strong>{" "}
-                        {assignedTutor
-                          ? assignedTutor.full_name || assignedTutor.email
-                          : "Unassigned"}
-                      </p>
+                      <div className="text-xs text-navy/80 inline-flex items-center gap-1.5">
+                        {assignedTutor ? (
+                          <UserAvatar
+                            src={assignedTutor.avatar_url}
+                            name={assignedTutor.full_name}
+                            email={assignedTutor.email}
+                            size="xs"
+                          />
+                        ) : (
+                          <UserCheck className="w-3.5 h-3.5 text-gold" />
+                        )}
+                        <span>
+                          <strong>Assigned Tutor:</strong>{" "}
+                          {assignedTutor
+                            ? assignedTutor.full_name || assignedTutor.email
+                            : "Unassigned"}
+                        </span>
+                      </div>
 
                       {(plan.course_appointments || []).length > 0 && (
                         <div className="flex flex-wrap gap-1.5 pt-1">

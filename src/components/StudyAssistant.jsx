@@ -26,14 +26,14 @@ function getFallbackReply(text) {
   if (q.includes("name") || q.includes("who are you")) {
     return "I'm the Efficient Tutors Study Assistant! I'm here to help you with Math, English, Science, WAEC/JAMB prep, and navigating your portal.";
   }
-  if (q.includes("enroll") || q.includes("course")) {
-    return "To enroll, log in to your Dashboard, open Courses & Study Materials, select any course, and click Enroll Now & Unlock Lessons.";
+  if (q.includes("enroll") || q.includes("course") || q.includes("program")) {
+    return "To enroll, log in to your Dashboard, open Programs & Classes to join an Exam Program or General Class immediately, or open 1-on-1 Plan to build a custom tutoring schedule.";
   }
-  if (q.includes("live") || q.includes("class") || q.includes("video")) {
-    return "Go to Dashboard > Live Online Classes. When your tutor schedules a session, click Join Live Classroom to enter directly in your browser.";
+  if (q.includes("live") || q.includes("class") || q.includes("video") || q.includes("meet")) {
+    return "Go to Dashboard > Live Classes. When your tutor launches a session, click Join Google Meet Now from your Dashboard banner or Live Classes page.";
   }
   if (q.includes("chat") || q.includes("tutor") || q.includes("message")) {
-    return "Open Dashboard > In-App Tutor Chat, pick your course channel on the left, and send your question directly to your tutor.";
+    return "Open Dashboard > Chat, pick your 1-on-1 or class channel on the left, and send your question directly to your tutor.";
   }
   return "I hit a brief connection hiccup—please send your question again in a few seconds!";
 }
@@ -54,6 +54,15 @@ export default function StudyAssistant() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, open]);
+
+  useEffect(() => {
+    if (!open) return;
+    function onKeyDown(e) {
+      if (e.key === "Escape") setOpen(false);
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open]);
 
   async function sendMessage(textToSend) {
     const clean = (textToSend ?? input).trim();
@@ -96,9 +105,9 @@ export default function StudyAssistant() {
   }
 
   return (
-    <div className="fixed bottom-5 right-5 z-50">
+    <div className="fixed bottom-4 right-4 sm:bottom-5 sm:right-5 z-50 print:hidden">
       {open ? (
-        <div className="w-[340px] sm:w-[380px] h-[500px] bg-white rounded-3xl border border-navy/15 shadow-2xl flex flex-col overflow-hidden">
+        <div className="w-[calc(100vw-2rem)] max-w-[380px] h-[min(500px,74vh)] bg-white rounded-3xl border border-navy/15 shadow-2xl flex flex-col overflow-hidden">
           {/* Header */}
           <div className="px-5 py-4 bg-navy text-cream flex items-center justify-between">
             <div className="flex items-center gap-2.5">
@@ -115,6 +124,7 @@ export default function StudyAssistant() {
               </div>
             </div>
             <button
+              type="button"
               onClick={() => setOpen(false)}
               className="p-1.5 rounded-lg hover:bg-white/10 text-cream"
               aria-label="Close assistant"
@@ -191,10 +201,14 @@ export default function StudyAssistant() {
         </div>
       ) : (
         <button
+          type="button"
           onClick={() => setOpen(true)}
-          className="inline-flex items-center gap-2 px-5 py-3.5 rounded-full bg-navy text-cream font-bold text-sm shadow-xl hover:bg-navy-light transition-all border border-gold/40"
+          aria-label="Open Study Assistant"
+          title="Study Assistant"
+          className="inline-flex items-center justify-center gap-2 w-12 h-12 sm:w-auto sm:h-auto sm:px-5 sm:py-3.5 rounded-full bg-navy text-cream font-bold text-sm shadow-xl hover:bg-navy-light transition-all border border-gold/40"
         >
-          <Sparkles className="w-4 h-4 text-gold" /> Study Assistant
+          <Sparkles className="w-5 h-5 sm:w-4 sm:h-4 text-gold" />
+          <span className="hidden sm:inline">Study Assistant</span>
         </button>
       )}
     </div>

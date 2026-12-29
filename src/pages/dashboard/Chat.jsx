@@ -15,6 +15,7 @@ import {
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthContext";
 import { useToast } from "../../lib/ToastContext";
+import UserAvatar from "../../components/UserAvatar";
 
 const TRACK_BADGES = {
   one_on_one: {
@@ -75,6 +76,7 @@ export default function Chat() {
   const [messages, setMessages] = useState([]);
   const [recentMessages, setRecentMessages] = useState([]);
   const [readMap, setReadMap] = useState({});
+  const [avatarsByUserId, setAvatarsByUserId] = useState({});
   const [newMessage, setNewMessage] = useState("");
 
   const [loadingChannels, setLoadingChannels] = useState(true);
@@ -88,6 +90,7 @@ export default function Chat() {
   const bottomRef = useRef(null);
   const selectedKeyRef = useRef("");
   const channelKeysRef = useRef(new Set());
+  const fetchedAvatarIdsRef = useRef(new Set());
 
   useEffect(() => {
     selectedKeyRef.current = selectedKey;
@@ -102,6 +105,40 @@ export default function Chat() {
       setReadMap(loadReadMap(user.id));
     }
   }, [user?.id]);
+
+  // Best-effort avatar lookup for senders in the active thread (falls back cleanly to initials)
+  useEffect(() => {
+    if (!user?.id || messages.length === 0) return;
+
+    const missingIds = Array.from(
+      new Set(
+        messages
+          .map((m) => m.sender_id)
+          .filter(
+            (id) =>
+              id && id !== user.id && !fetchedAvatarIdsRef.current.has(id)
+          )
+      )
+    );
+
+    if (missingIds.length === 0) return;
+    missingIds.forEach((id) => fetchedAvatarIdsRef.current.add(id));
+
+    supabase
+      .from("profiles")
+      .select("id, avatar_url, full_name")
+      .in("id", missingIds)
+      .then(({ data, error }) => {
+        if (error || !Array.isArray(data)) return;
+        setAvatarsByUserId((prev) => {
+          const next = { ...prev };
+          data.forEach((row) => {
+            next[row.id] = row.avatar_url || null;
+          });
+          return next;
+        });
+      });
+  }, [messages, user?.id]);
 
   // Mark a channel read using max(clientNow, latestServerMsgTime) to eliminate clock skew
   const markChannelRead = useCallback(
@@ -520,7 +557,7 @@ export default function Chat() {
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-24 space-y-6">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
@@ -777,42 +814,70 @@ export default function Chat() {
                   messages.map((msg) => {
                     const isMine = msg.sender_id === user.id;
                     const roleBadge = ROLE_PILLS[msg.sender_role];
+                    const avatarSrc = isMine
+                      ? profile?.avatar_url
+                      : avatarsByUserId[msg.sender_id];
 
                     return (
                       <div
                         key={msg.id}
-                        className={`flex flex-col ${
-                          isMine ? "items-end" : "items-start"
+                        className={`flex items-end gap-2.5 ${
+                          isMine ? "justify-end" : "justify-start"
                         }`}
                       >
-                        <div className="flex items-center gap-1.5 mb-1 px-1">
-                          <span className="text-[11px] font-bold text-navy/70">
-                            {isMine ? "You" : msg.sender_name || "Member"}
-                          </span>
-                          {!isMine && roleBadge && (
-                            <span
-                              className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-bold uppercase ${roleBadge.cls}`}
-                            >
-                              {["admin", "super_admin"].includes(
-                                msg.sender_role
-                              ) && <Shield className="w-2.5 h-2.5" />}
-                              {roleBadge.label}
-                            </span>
-                          )}
-                          <span className="text-[10px] text-ink/50">
-                            {formatMessageTime(msg.created_at)}
-                          </span>
-                        </div>
+                        {!isMine && (
+                          <UserAvatar
+                            src={avatarSrc}
+                            name={msg.sender_name || "Member"}
+                            size="sm"
+                            className="mb-0.5"
+                          />
+                        )}
 
                         <div
-                          className={`max-w-[82%] px-4 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
-                            isMine
-                              ? "bg-navy text-cream rounded-br-sm"
-                              : "bg-white text-navy border border-navy/10 rounded-bl-sm shadow-xs"
+                          className={`flex flex-col max-w-[80%] ${
+                            isMine ? "items-end" : "items-start"
                           }`}
                         >
-                          {msg.content}
+                          <div className="flex items-center gap-1.5 mb-1 px-1">
+                            <span className="text-[11px] font-bold text-navy/70">
+                              {isMine ? "You" : msg.sender_name || "Member"}
+                            </span>
+                            {!isMine && roleBadge && (
+                              <span
+                                className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded-full text-[9px] font-bold uppercase ${roleBadge.cls}`}
+                              >
+                                {["admin", "super_admin"].includes(
+                                  msg.sender_role
+                                ) && <Shield className="w-2.5 h-2.5" />}
+                                {roleBadge.label}
+                              </span>
+                            )}
+                            <span className="text-[10px] text-ink/50">
+                              {formatMessageTime(msg.created_at)}
+                            </span>
+                          </div>
+
+                          <div
+                            className={`px-4 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap break-words ${
+                              isMine
+                                ? "bg-navy text-cream rounded-br-sm"
+                                : "bg-white text-navy border border-navy/10 rounded-bl-sm shadow-xs"
+                            }`}
+                          >
+                            {msg.content}
+                          </div>
                         </div>
+
+                        {isMine && (
+                          <UserAvatar
+                            src={avatarSrc}
+                            name={profile?.full_name}
+                            email={user?.email}
+                            size="sm"
+                            className="mb-0.5"
+                          />
+                        )}
                       </div>
                     );
                   })
