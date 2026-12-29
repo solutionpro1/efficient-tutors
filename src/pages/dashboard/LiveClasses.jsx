@@ -26,6 +26,7 @@ import {
 import { supabase } from "../../lib/supabase";
 import { useAuth } from "../../lib/AuthContext";
 import { useToast } from "../../lib/ToastContext";
+import { CardGridSkeleton } from "../../components/PortalSkeleton";
 
 const TRACK_BADGES = {
   one_on_one: {
@@ -297,6 +298,19 @@ export default function LiveClasses() {
     fetchData();
   }, [fetchData]);
 
+  // Close open modals with Escape
+  useEffect(() => {
+    if (!linkModal && !endModal) return;
+    function onKeyDown(e) {
+      if (e.key === "Escape") {
+        if (!savingLink) setLinkModal(null);
+        if (!savingEndLog) setEndModal(null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [linkModal, endModal, savingLink, savingEndLog]);
+
   // Auto-select classroom command bar when deep-linked from Dashboard (?join=<sessionId>)
   useEffect(() => {
     const joinId = searchParams.get("join");
@@ -423,8 +437,8 @@ export default function LiveClasses() {
 
   if (authLoading) {
     return (
-      <div className="py-24 text-center text-navy font-semibold">
-        Loading live classes...
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10">
+        <CardGridSkeleton count={3} />
       </div>
     );
   }
@@ -888,7 +902,7 @@ export default function LiveClasses() {
   const liveCount = sessions.filter((s) => s.status === "live").length;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 space-y-7">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10 pb-24 space-y-7">
       {/* Header */}
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div>
@@ -1431,9 +1445,7 @@ export default function LiveClasses() {
 
       {/* Sessions Grid */}
       {loading ? (
-        <div className="py-12 text-center text-sm text-navy/60">
-          Loading your live classrooms...
-        </div>
+        <CardGridSkeleton count={3} />
       ) : filteredSessions.length === 0 ? (
         <div className="p-12 rounded-3xl bg-white border border-navy/10 text-center space-y-2.5">
           <Video className="w-10 h-10 text-gold mx-auto" />
