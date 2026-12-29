@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   BookOpen,
@@ -31,6 +31,7 @@ import { supabase } from "../../lib/supabase";
 import { SITE } from "../../data/siteContent";
 import StudyPlanSetup from "./StudyPlanSetup";
 import ReceiptModal from "../../components/ReceiptModal";
+import UserAvatar from "../../components/UserAvatar";
 
 const DAYS_FILTER = [
   "All",
@@ -237,13 +238,15 @@ export default function Dashboard() {
   const [stats, setStats] = useState({ attempts: 0, bestScore: null });
   const [studyPlans, setStudyPlans] = useState([]);
   const [groupEnrollments, setGroupEnrollments] = useState([]);
+  const [assignedTutors, setAssignedTutors] = useState([]);
   const [invoices, setInvoices] = useState([]);
   const [activeReceipt, setActiveReceipt] = useState(null);
   const [skipSetup, setSkipSetup] = useState(false);
   const [inlineOneOnOne, setInlineOneOnOne] = useState(false);
 
-  // Scoped live & upcoming sessions (for both Students and Tutors/Admins)
+  // Scoped live & upcoming sessions (auto-synced via Supabase Realtime)
   const [liveSessions, setLiveSessions] = useState([]);
+  const knownLiveIdsRef = useRef(new Set());
 
   // Tutor / Admin active teaching state
   const [activeTeachingPlans, setActiveTeachingPlans] = useState([]);
@@ -286,6 +289,7 @@ export default function Dashboard() {
         { data: groupEnrollRows, error: groupErr },
         { data: invRows, error: invErr },
         { data: liveRows, error: liveErr },
+        { data: tutorRows, error: tutorErr },
       ] = await Promise.all([
         supabase
           .from("quiz_attempts")
@@ -314,6 +318,7 @@ export default function Dashboard() {
           .select("*")
           .in("status", ["live", "scheduled"])
           .order("scheduled_at", { ascending: true }),
+        supabase.rpc("get_my_assigned_tutors"),
       ]);
 
       const attemptsList = attemptRows || [];
@@ -330,7 +335,14 @@ export default function Dashboard() {
       if (!planErr) setStudyPlans(planRows || []);
       if (!groupErr) setGroupEnrollments(groupEnrollRows || []);
       if (!invErr) setInvoices(invRows || []);
-      if (!liveErr) setLiveSessions(liveRows || []);
+      if (!tutorErr && Array.isArray(tutorRows)) setAssignedTutors(tutorRows);
+      if (!liveErr) {
+        const rows = liveRows || [];
+        knownLiveIdsRef.current = new Set(
+          rows.filter((s) => s.status === "live").map((s) => s.id)
+        );
+        setLiveSessions(rows);
+      }
     } else if (isTutor) {
       // Strictly scoped to this tutor's assigned 1-on-1 plans & assigned group classes
       const [
@@ -371,7 +383,13 @@ export default function Dashboard() {
         setAssignedGroupClasses(classesList);
       }
       if (!enrollErr) setGroupRosters(activeEnrollRows || []);
-      if (!liveErr) setLiveSessions(liveRows || []);
+      if (!liveErr) {
+        const rows = liveRows || [];
+        knownLiveIdsRef.current = new Set(
+          rows.filter((s) => s.status === "live").map((s) => s.id)
+        );
+        setLiveSessions(rows);
+      }
     } else {
       // Admin / Super Admin overview across all active 1-on-1 and active group classes
       const [
@@ -407,7 +425,13 @@ export default function Dashboard() {
       if (!planErr) setActiveTeachingPlans(activePlans || []);
       if (!classErr) setAssignedGroupClasses(activeClasses || []);
       if (!enrollErr) setGroupRosters(activeEnrollRows || []);
-      if (!liveErr) setLiveSessions(liveRows || []);
+      if (!liveErr) {
+        const rows = liveRows || [];
+        knownLiveIdsRef.current = new Set(
+          rows.filter((s) => s.status === "live").map((s) => s.id)
+        );
+        setLiveSessions(rows);
+      }
     }
 
     setDataLoaded(true);
@@ -416,6 +440,72 @@ export default function Dashboard() {
   useEffect(() => {
     loadDashboardData();
   }, [loadDashboardData]);
+
+  // Realtime sync for live_sessions so "Live Right Now" appears instantly without refreshing
+  const refreshLiveSessions = useCallback(async () => {
+    if (!user?.id) return;
+    const { data, error } = await supabase
+      .from("live_sessions")
+      .select("*")
+      .in("status", ["live", "scheduled"])
+      .order("scheduled_at", { ascending: true });
+
+    if (error || !Array.isArray(data)) return;
+
+    const newlyLive = data.filter(
+      (s) => s.status === "live" && !knownLiveIdsRef.current.has(s.id)
+    );
+
+    knownLiveIdsRef.current = new Set(
+      data.filter((s) => s.status === "live").map((s) => s.id)
+    );
+    setLiveSessions(data);
+
+    if (isStudent && newlyLive.length > 0) {
+      const first = newlyLive[0];
+      toast.success(
+        `"${first.title}" just went LIVE on Google Meet! Tap Join Google Meet Now above.`,
+        "Class Live Now",
+        6500
+      );
+    }
+  }, [user?.id, isStudent, toast]);
+
+  useEffect(() => {
+    if (!user?.id || authLoading) return;
+
+    const rtChannel = supabase
+      .channel(`dashboard-live-sessions-${user.id}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "live_sessions",
+        },
+        () => {
+          refreshLiveSessions();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(rtChannel);
+    };
+  }, [user?.id, authLoading, refreshLiveSessions]);
+
+  // Close open dashboard modals with Escape
+  useEffect(() => {
+    if (!meetPromptModal && !rosterModalClass) return;
+    function onKeyDown(e) {
+      if (e.key === "Escape") {
+        if (!launchingSlotId) setMeetPromptModal(null);
+        setRosterModalClass(null);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [meetPromptModal, rosterModalClass, launchingSlotId]);
 
   // Active live rooms mapped by plan_id / group_class_id for instant rejoin detection
   const activeLiveByPlanId = useMemo(() => {
@@ -766,7 +856,7 @@ export default function Dashboard() {
   if (isStudent && !hasAnyEnrollment && !skipSetup) {
     if (inlineOneOnOne) {
       return (
-        <div className="max-w-4xl mx-auto px-4 pt-6 pb-12 space-y-4">
+        <div className="max-w-4xl mx-auto px-4 pt-6 pb-24 space-y-4">
           <div className="rounded-2xl bg-navy text-cream px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md">
             <div>
               <p className="text-[11px] uppercase tracking-widest text-gold font-bold">
@@ -791,7 +881,7 @@ export default function Dashboard() {
     }
 
     return (
-      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 space-y-7">
+      <div className="max-w-5xl mx-auto px-4 sm:px-6 py-10 pb-24 space-y-7">
         <div className="rounded-3xl bg-navy text-cream p-7 sm:p-9 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <p className="text-xs uppercase tracking-widest text-gold font-bold">
@@ -946,30 +1036,45 @@ export default function Dashboard() {
     const ongoingStaffLive = liveNowSessions[0] || null;
 
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-24 space-y-8">
         {/* Clean Header */}
         <section className="rounded-3xl bg-navy text-cream p-6 sm:p-8 shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-5">
-          <div className="space-y-1.5">
-            <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-gold text-navy text-[11px] font-bold uppercase tracking-wider">
-              {isAdmin ? (
-                <>
-                  <Shield className="w-3.5 h-3.5" />
-                  {role === "super_admin" ? "Super Admin" : "Admin"} Overview
-                </>
-              ) : (
-                <>
-                  <GraduationCap className="w-3.5 h-3.5" /> Tutor Workspace
-                </>
-              )}
-            </span>
-            <h1 className="text-2xl sm:text-3xl font-bold text-white">
-              Welcome back, {firstName}
-            </h1>
-            <p className="text-xs sm:text-sm text-cream/75 max-w-xl">
-              {isAdmin
-                ? "Jump into your Admin Control Center to manage subjects, programs, tutor assignments, and invoices—or launch any Google Meet classroom below in one tap."
-                : "Launch any assigned 1-on-1 or group Google Meet classroom in one tap, share study materials, and manage your timetable below."}
-            </p>
+          <div className="flex items-start gap-4">
+            <Link
+              to="/dashboard/profile"
+              title="Edit Profile & Photo"
+              className="shrink-0 mt-0.5 hover:opacity-90 transition-opacity"
+            >
+              <UserAvatar
+                src={profile?.avatar_url}
+                name={profile?.full_name}
+                email={user?.email}
+                size="lg"
+                className="ring-2 ring-gold/50"
+              />
+            </Link>
+            <div className="space-y-1.5">
+              <span className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-gold text-navy text-[11px] font-bold uppercase tracking-wider">
+                {isAdmin ? (
+                  <>
+                    <Shield className="w-3.5 h-3.5" />
+                    {role === "super_admin" ? "Super Admin" : "Admin"} Overview
+                  </>
+                ) : (
+                  <>
+                    <GraduationCap className="w-3.5 h-3.5" /> Tutor Workspace
+                  </>
+                )}
+              </span>
+              <h1 className="text-2xl sm:text-3xl font-bold text-white">
+                Welcome back, {firstName}
+              </h1>
+              <p className="text-xs sm:text-sm text-cream/75 max-w-xl">
+                {isAdmin
+                  ? "Jump into your Admin Control Center to manage subjects, programs, tutor assignments, and invoices—or launch any Google Meet classroom below in one tap."
+                  : "Launch any assigned 1-on-1 or group Google Meet classroom in one tap, share study materials, and manage your timetable below."}
+              </p>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -1599,29 +1704,44 @@ export default function Dashboard() {
   ];
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-7">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-24 space-y-7">
       {/* Compact Welcome Header */}
       <section className="rounded-3xl bg-navy text-cream p-6 sm:p-8 shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-5">
-        <div className="space-y-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="px-3 py-0.5 rounded-full bg-gold text-navy text-[11px] font-bold uppercase tracking-wider">
-              Student Portal
-            </span>
-            {studentLevelBadge && (
-              <span className="inline-flex items-center gap-1 px-3 py-0.5 rounded-full bg-white/10 text-cream text-[11px] font-semibold">
-                <GraduationCap className="w-3.5 h-3.5 text-gold" />
-                {studentLevelBadge}
+        <div className="flex items-start gap-4">
+          <Link
+            to="/dashboard/profile"
+            title="Edit Profile & Photo"
+            className="shrink-0 mt-0.5 hover:opacity-90 transition-opacity"
+          >
+            <UserAvatar
+              src={profile?.avatar_url}
+              name={profile?.full_name}
+              email={user?.email}
+              size="lg"
+              className="ring-2 ring-gold/50"
+            />
+          </Link>
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="px-3 py-0.5 rounded-full bg-gold text-navy text-[11px] font-bold uppercase tracking-wider">
+                Student Portal
               </span>
-            )}
+              {studentLevelBadge && (
+                <span className="inline-flex items-center gap-1 px-3 py-0.5 rounded-full bg-white/10 text-cream text-[11px] font-semibold">
+                  <GraduationCap className="w-3.5 h-3.5 text-gold" />
+                  {studentLevelBadge}
+                </span>
+              )}
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-bold text-white">
+              Welcome back, {firstName}
+            </h1>
+            <p className="text-xs sm:text-sm text-cream/75 max-w-xl">
+              {isPortalUnlocked
+                ? "Your learning portal is active. Manage your Programs, General Classes, 1-on-1 sessions, and study materials right here."
+                : "Enroll in an Exam Program or General Class for instant access, or track your 1-on-1 approval below."}
+            </p>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-white">
-            Welcome back, {firstName}
-          </h1>
-          <p className="text-xs sm:text-sm text-cream/75 max-w-xl">
-            {isPortalUnlocked
-              ? "Your learning portal is active. Manage your Programs, General Classes, 1-on-1 sessions, and study materials right here."
-              : "Enroll in an Exam Program or General Class for instant access, or track your 1-on-1 approval below."}
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -1650,7 +1770,7 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {/* LIVE NOW / UP NEXT STUDENT CLASSROOM BANNER */}
+      {/* REALTIME LIVE NOW / UP NEXT STUDENT CLASSROOM BANNER */}
       {isPortalUnlocked && activeLiveForStudent && (
         <section className="rounded-3xl bg-emerald-600 text-white p-5 sm:p-6 shadow-lg flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5 min-w-0">
@@ -1913,6 +2033,101 @@ export default function Dashboard() {
           <Award className="w-6 h-6 text-gold hidden sm:block" />
         </div>
       </section>
+
+      {/* Assigned Tutors Card (Builds Student & Parent Trust) */}
+      {isPortalUnlocked && assignedTutors.length > 0 && (
+        <section className="rounded-3xl bg-white border border-navy/10 shadow-sm p-6 sm:p-7 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <span className="text-xs uppercase tracking-widest text-gold font-bold">
+                Your Instructional Team
+              </span>
+              <h2 className="text-lg sm:text-xl font-bold text-navy mt-0.5">
+                Meet Your Assigned{" "}
+                {assignedTutors.length === 1 ? "Tutor" : "Tutors"}
+              </h2>
+            </div>
+
+            <Link
+              to="/dashboard/chat"
+              className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-gold hover:underline self-start sm:self-auto"
+            >
+              Open Tutor Chat <ArrowRight className="w-4 h-4" />
+            </Link>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-4">
+            {assignedTutors.map((tutor) => (
+              <div
+                key={tutor.id}
+                className="p-5 rounded-2xl bg-cream/60 border border-navy/10 flex flex-col justify-between gap-4"
+              >
+                <div className="space-y-3">
+                  <div className="flex items-start gap-3.5">
+                    <UserAvatar
+                      src={tutor.avatar_url}
+                      name={tutor.full_name}
+                      size="lg"
+                      className="ring-2 ring-gold/40"
+                    />
+                    <div className="min-w-0">
+                      <p className="font-bold text-navy text-base truncate">
+                        {tutor.full_name || "Assigned Tutor"}
+                      </p>
+                      <p className="text-xs font-semibold text-gold mt-0.5">
+                        {tutor.headline || "Efficient Tutors Certified Instructor"}
+                      </p>
+                      {Array.isArray(tutor.assigned_labels) &&
+                        tutor.assigned_labels.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 mt-2">
+                            {tutor.assigned_labels.map((lbl) => (
+                              <span
+                                key={lbl}
+                                className="px-2 py-0.5 rounded-full bg-navy text-gold text-[10px] font-bold"
+                              >
+                                {lbl}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                    </div>
+                  </div>
+
+                  {tutor.bio && (
+                    <p className="text-xs text-ink/75 leading-relaxed">
+                      {tutor.bio}
+                    </p>
+                  )}
+
+                  {Array.isArray(tutor.specialties) &&
+                    tutor.specialties.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {tutor.specialties.slice(0, 5).map((spec) => (
+                          <span
+                            key={spec}
+                            className="px-2.5 py-0.5 rounded-full bg-white border border-navy/10 text-[10px] font-bold text-navy/80"
+                          >
+                            {spec}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-navy/10">
+                  <Link
+                    to="/dashboard/chat"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-navy text-cream text-xs font-bold hover:bg-navy-light transition-colors"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5 text-gold" /> Message
+                    Tutor
+                  </Link>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* My Programs & General Classes */}
       <section className="rounded-3xl bg-white border border-navy/10 shadow-sm p-6 sm:p-7 space-y-5">
