@@ -42,6 +42,7 @@ import LeadsManager from "../../components/LeadsManager";
 import ReceiptModal from "../../components/ReceiptModal";
 import GroupClassesManager from "../../components/GroupClassesManager";
 import Student360Drawer from "../../components/Student360Drawer";
+import UserAvatar from "../../components/UserAvatar";
 
 const ROLE_BADGES = {
   super_admin: "bg-navy text-gold border-navy",
@@ -1882,7 +1883,7 @@ export default function SuperAdmin() {
   const pendingGroups = groupedStudentPlans.filter((g) => g.hasPending);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 pb-28">
       <div className="flex flex-col lg:flex-row gap-6 items-start">
         {/* LEFT SIDEBAR (Desktop) */}
         <aside className="hidden lg:flex flex-col w-64 shrink-0 sticky top-20 bg-white rounded-3xl border border-navy/10 shadow-sm p-4 space-y-5">
@@ -3699,145 +3700,298 @@ export default function SuperAdmin() {
                   No accounts match your search filter.
                 </div>
               ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-sm">
-                    <thead>
-                      <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
-                        <th className="py-3 pr-4">User</th>
-                        <th className="py-3 pr-4">Class / Guardian</th>
-                        <th className="py-3 pr-4">Role</th>
-                        <th className="py-3 pr-4">Joined</th>
-                        <th className="py-3 text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-navy/5">
-                      {filteredUsers.map((account) => {
-                        const isSelf = account.id === user?.id;
-                        const roleKey = account.role || "student";
-                        const isStudentAccount = roleKey === "student";
-                        const canDeleteAccount =
-                          !isSelf &&
-                          (roleKey !== "super_admin" || isSuperAdmin);
-                        const isRowBusy =
-                          updatingId === account.id ||
-                          deletingUserId === account.id;
-                        const levelText = formatStudentLevel(
-                          account.class_level,
-                          account.exam_focus,
-                          account.curriculum_track
-                        );
-                        const hasGuardian = Boolean(
-                          account.parent_name ||
-                            account.parent_email ||
-                            account.parent_phone
-                        );
+                <>
+                  {/* Mobile Stacked Cards (No Horizontal Scroll) */}
+                  <div className="md:hidden space-y-3">
+                    {filteredUsers.map((account) => {
+                      const isSelf = account.id === user?.id;
+                      const roleKey = account.role || "student";
+                      const isStudentAccount = roleKey === "student";
+                      const canDeleteAccount =
+                        !isSelf && (roleKey !== "super_admin" || isSuperAdmin);
+                      const isRowBusy =
+                        updatingId === account.id ||
+                        deletingUserId === account.id;
+                      const levelText = formatStudentLevel(
+                        account.class_level,
+                        account.exam_focus,
+                        account.curriculum_track
+                      );
+                      const hasGuardian = Boolean(
+                        account.parent_name ||
+                          account.parent_email ||
+                          account.parent_phone
+                      );
 
-                        return (
-                          <tr key={account.id} className="hover:bg-cream/40">
-                            <td className="py-3.5 pr-4">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedStudentId(account.id)}
-                                className="font-bold text-navy hover:text-gold hover:underline text-left"
-                              >
-                                {account.full_name || "Unnamed User"}
-                                {isSelf && (
-                                  <span className="ml-2 text-[11px] font-semibold text-gold no-underline">
-                                    (You)
-                                  </span>
-                                )}
-                              </button>
-                              <p className="text-xs text-ink/65">
-                                {account.email ||
-                                  `ID: ${account.id.slice(0, 8)}...`}
-                              </p>
-                            </td>
+                      return (
+                        <div
+                          key={account.id}
+                          className="p-4 rounded-2xl bg-cream/60 border border-navy/10 space-y-3"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-center gap-3 min-w-0">
+                              <UserAvatar
+                                src={account.avatar_url}
+                                name={account.full_name}
+                                email={account.email}
+                                size="md"
+                              />
+                              <div className="min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setSelectedStudentId(account.id)
+                                  }
+                                  className="font-bold text-navy text-sm hover:text-gold hover:underline text-left block truncate max-w-[180px]"
+                                >
+                                  {account.full_name || "Unnamed User"}
+                                  {isSelf && (
+                                    <span className="ml-1.5 text-[11px] font-semibold text-gold no-underline">
+                                      (You)
+                                    </span>
+                                  )}
+                                </button>
+                                <p className="text-xs text-ink/65 truncate max-w-[190px]">
+                                  {account.email ||
+                                    `ID: ${account.id.slice(0, 8)}...`}
+                                </p>
+                              </div>
+                            </div>
 
-                            <td className="py-3.5 pr-4 text-xs text-navy/80">
-                              <p>{levelText || "—"}</p>
+                            <span
+                              className={`shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-bold border capitalize ${
+                                ROLE_BADGES[roleKey] || ROLE_BADGES.student
+                              }`}
+                            >
+                              {roleKey.replace("_", " ")}
+                            </span>
+                          </div>
+
+                          {(levelText || hasGuardian || account.created_at) && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-navy/80">
+                              {levelText && (
+                                <span className="px-2 py-0.5 rounded-full bg-white border border-navy/10 font-semibold">
+                                  {levelText}
+                                </span>
+                              )}
                               {hasGuardian && (
-                                <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-cream border border-navy/10 text-[10px] font-semibold text-navy">
+                                <span className="px-2 py-0.5 rounded-full bg-white border border-navy/10 font-semibold">
                                   Guardian:{" "}
                                   {account.parent_name ||
                                     account.parent_email ||
                                     account.parent_phone}
                                 </span>
                               )}
-                            </td>
+                              {account.created_at && (
+                                <span className="text-ink/55 ml-auto">
+                                  Joined{" "}
+                                  {new Date(
+                                    account.created_at
+                                  ).toLocaleDateString()}
+                                </span>
+                              )}
+                            </div>
+                          )}
 
-                            <td className="py-3.5 pr-4">
-                              <span
-                                className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold border capitalize ${
-                                  ROLE_BADGES[roleKey] || ROLE_BADGES.student
+                          <div className="flex items-center gap-2 pt-2 border-t border-navy/10">
+                            {isStudentAccount && (
+                              <button
+                                type="button"
+                                onClick={() => setSelectedStudentId(account.id)}
+                                className="inline-flex items-center gap-1 px-3 py-2 rounded-xl bg-white border border-navy/15 text-navy text-xs font-bold hover:border-gold shrink-0"
+                              >
+                                <Eye className="w-3.5 h-3.5 text-gold" /> 360°
+                              </button>
+                            )}
+
+                            <select
+                              disabled={isSelf || isRowBusy}
+                              value={roleKey}
+                              onChange={(e) =>
+                                handleRoleChange(account, e.target.value)
+                              }
+                              className="flex-1 px-3 py-2 rounded-xl border border-navy/15 bg-white text-xs font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-45"
+                            >
+                              <option value="student">Student</option>
+                              <option value="tutor">Tutor</option>
+                              <option value="admin">Admin</option>
+                              {isSuperAdmin && (
+                                <option value="super_admin">Super Admin</option>
+                              )}
+                            </select>
+
+                            {canDeleteAccount && (
+                              <button
+                                type="button"
+                                disabled={isRowBusy}
+                                onClick={() => handleDeleteUser(account)}
+                                className="p-2 rounded-xl bg-white border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-45 shrink-0"
+                                title={`Delete ${
+                                  account.full_name || account.email || "user"
                                 }`}
                               >
-                                {roleKey.replace("_", " ")}
-                              </span>
-                            </td>
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
 
-                            <td className="py-3.5 pr-4 text-xs text-ink/65">
-                              {account.created_at
-                                ? new Date(
-                                    account.created_at
-                                  ).toLocaleDateString()
-                                : "—"}
-                            </td>
+                  {/* Desktop Table */}
+                  <div className="hidden md:block overflow-x-auto">
+                    <table className="w-full text-left text-sm">
+                      <thead>
+                        <tr className="border-b border-navy/10 text-xs uppercase tracking-wider text-navy/60">
+                          <th className="py-3 pr-4">User</th>
+                          <th className="py-3 pr-4">Class / Guardian</th>
+                          <th className="py-3 pr-4">Role</th>
+                          <th className="py-3 pr-4">Joined</th>
+                          <th className="py-3 text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-navy/5">
+                        {filteredUsers.map((account) => {
+                          const isSelf = account.id === user?.id;
+                          const roleKey = account.role || "student";
+                          const isStudentAccount = roleKey === "student";
+                          const canDeleteAccount =
+                            !isSelf &&
+                            (roleKey !== "super_admin" || isSuperAdmin);
+                          const isRowBusy =
+                            updatingId === account.id ||
+                            deletingUserId === account.id;
+                          const levelText = formatStudentLevel(
+                            account.class_level,
+                            account.exam_focus,
+                            account.curriculum_track
+                          );
+                          const hasGuardian = Boolean(
+                            account.parent_name ||
+                              account.parent_email ||
+                              account.parent_phone
+                          );
 
-                            <td className="py-3.5 text-right">
-                              <div className="inline-flex items-center justify-end gap-2">
-                                {isStudentAccount && (
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setSelectedStudentId(account.id)
-                                    }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cream border border-navy/15 text-navy text-xs font-bold hover:border-gold"
-                                    title="Open Student 360° profile"
-                                  >
-                                    <Eye className="w-3.5 h-3.5 text-gold" />{" "}
-                                    360°
-                                  </button>
+                          return (
+                            <tr key={account.id} className="hover:bg-cream/40">
+                              <td className="py-3.5 pr-4">
+                                <div className="flex items-center gap-3">
+                                  <UserAvatar
+                                    src={account.avatar_url}
+                                    name={account.full_name}
+                                    email={account.email}
+                                    size="md"
+                                  />
+                                  <div className="min-w-0">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedStudentId(account.id)
+                                      }
+                                      className="font-bold text-navy hover:text-gold hover:underline text-left"
+                                    >
+                                      {account.full_name || "Unnamed User"}
+                                      {isSelf && (
+                                        <span className="ml-2 text-[11px] font-semibold text-gold no-underline">
+                                          (You)
+                                        </span>
+                                      )}
+                                    </button>
+                                    <p className="text-xs text-ink/65">
+                                      {account.email ||
+                                        `ID: ${account.id.slice(0, 8)}...`}
+                                    </p>
+                                  </div>
+                                </div>
+                              </td>
+
+                              <td className="py-3.5 pr-4 text-xs text-navy/80">
+                                <p>{levelText || "—"}</p>
+                                {hasGuardian && (
+                                  <span className="inline-block mt-0.5 px-2 py-0.5 rounded-full bg-cream border border-navy/10 text-[10px] font-semibold text-navy">
+                                    Guardian:{" "}
+                                    {account.parent_name ||
+                                      account.parent_email ||
+                                      account.parent_phone}
+                                  </span>
                                 )}
-                                <select
-                                  disabled={isSelf || isRowBusy}
-                                  value={roleKey}
-                                  onChange={(e) =>
-                                    handleRoleChange(account, e.target.value)
-                                  }
-                                  className="px-3 py-1.5 rounded-lg border border-navy/15 bg-white text-xs font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-45"
+                              </td>
+
+                              <td className="py-3.5 pr-4">
+                                <span
+                                  className={`inline-block px-2.5 py-1 rounded-full text-xs font-bold border capitalize ${
+                                    ROLE_BADGES[roleKey] || ROLE_BADGES.student
+                                  }`}
                                 >
-                                  <option value="student">Student</option>
-                                  <option value="tutor">Tutor</option>
-                                  <option value="admin">Admin</option>
-                                  {isSuperAdmin && (
-                                    <option value="super_admin">
-                                      Super Admin
-                                    </option>
+                                  {roleKey.replace("_", " ")}
+                                </span>
+                              </td>
+
+                              <td className="py-3.5 pr-4 text-xs text-ink/65">
+                                {account.created_at
+                                  ? new Date(
+                                      account.created_at
+                                    ).toLocaleDateString()
+                                  : "—"}
+                              </td>
+
+                              <td className="py-3.5 text-right">
+                                <div className="inline-flex items-center justify-end gap-2">
+                                  {isStudentAccount && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setSelectedStudentId(account.id)
+                                      }
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cream border border-navy/15 text-navy text-xs font-bold hover:border-gold"
+                                      title="Open Student 360° profile"
+                                    >
+                                      <Eye className="w-3.5 h-3.5 text-gold" />{" "}
+                                      360°
+                                    </button>
                                   )}
-                                </select>
-                                {canDeleteAccount && (
-                                  <button
-                                    type="button"
-                                    disabled={isRowBusy}
-                                    onClick={() => handleDeleteUser(account)}
-                                    className="p-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-45 transition-colors"
-                                    title={`Delete ${
-                                      account.full_name ||
-                                      account.email ||
-                                      "user"
-                                    }`}
+                                  <select
+                                    disabled={isSelf || isRowBusy}
+                                    value={roleKey}
+                                    onChange={(e) =>
+                                      handleRoleChange(account, e.target.value)
+                                    }
+                                    className="px-3 py-1.5 rounded-lg border border-navy/15 bg-white text-xs font-bold text-navy focus:outline-none focus:border-gold disabled:opacity-45"
                                   >
-                                    <Trash2 className="w-4 h-4" />
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
+                                    <option value="student">Student</option>
+                                    <option value="tutor">Tutor</option>
+                                    <option value="admin">Admin</option>
+                                    {isSuperAdmin && (
+                                      <option value="super_admin">
+                                        Super Admin
+                                      </option>
+                                    )}
+                                  </select>
+                                  {canDeleteAccount && (
+                                    <button
+                                      type="button"
+                                      disabled={isRowBusy}
+                                      onClick={() => handleDeleteUser(account)}
+                                      className="p-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-45 transition-colors"
+                                      title={`Delete ${
+                                        account.full_name ||
+                                        account.email ||
+                                        "user"
+                                      }`}
+                                    >
+                                      <Trash2 className="w-4 h-4" />
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
               )}
             </section>
           )}
