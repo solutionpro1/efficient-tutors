@@ -7,17 +7,25 @@
     <title>Efficient Tutors — Your Pathway to Academic Excellence</title>
     <meta
       name="description"
-      content="Master Mathematics, English, Sciences, and Social Sciences with built-in in-browser live classes, downloadable PDF worksheets, direct tutor chat, and 24/7 AI study support. WAEC, UTME (JAMB), online & in-person tutoring."
+      content="Master Mathematics, English, Sciences, and Commercial subjects with live Google Meet classes, 1-on-1 coaching, WAEC/JAMB/IGCSE/SAT exam programs, timed CBT mock quizzes, PDF worksheets, and 24/7 AI study support."
     />
     <meta name="theme-color" content="#0f172a" />
     <link rel="canonical" href="https://www.efficientscholars.com/" />
 
-    <!-- Official Brand Favicon -->
+    <!-- PWA Manifest & Mobile App Mode -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Efficient Tutors" />
+
+    <!-- Official Brand Favicon & App Icon -->
     <link rel="icon" type="image/png" href="/logo.png" />
     <link rel="apple-touch-icon" href="/logo.png" />
 
     <!-- Open Graph / WhatsApp Link Preview -->
     <meta property="og:type" content="website" />
+    <meta property="og:locale" content="en_NG" />
     <meta property="og:site_name" content="Efficient Tutors" />
     <meta property="og:url" content="https://www.efficientscholars.com/" />
     <meta
@@ -26,11 +34,15 @@
     />
     <meta
       property="og:description"
-      content="Built-in in-browser live classes, recorded lessons, PDF worksheets, and 24/7 AI study support for WAEC, UTME (JAMB), and international students."
+      content="Live Google Meet classes, 1-on-1 private tutoring, WAEC/JAMB/IGCSE/SAT exam programs, timed CBT practice tests, and 24/7 AI study support."
     />
     <meta
       property="og:image"
       content="https://www.efficientscholars.com/logo.png"
+    />
+    <meta
+      property="og:image:alt"
+      content="Efficient Tutors Official Logo"
     />
 
     <!-- Twitter / X Preview -->
@@ -41,7 +53,7 @@
     />
     <meta
       name="twitter:description"
-      content="All-in-one learning portal with built-in live classes, study notes, and 24/7 AI study support."
+      content="All-in-one learning portal with live Google Meet classes, CBT mock quizzes, study materials, and 24/7 AI study support."
     />
     <meta
       name="twitter:image"
@@ -58,5 +70,12 @@
   <body class="bg-cream text-navy antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.jsx"></script>
+    <script>
+      if ("serviceWorker" in navigator) {
+        window.addEventListener("load", () => {
+          navigator.serviceWorker.register("/sw.js").catch(() => {});
+        });
+      }
+    </script>
   </body>
 </html>
