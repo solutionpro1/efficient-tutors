@@ -17,6 +17,7 @@ import Pricing from "./pages/Pricing";
 import Resources from "./pages/Resources";
 import Contact from "./pages/Contact";
 import Legal from "./pages/Legal";
+import DeleteAccount from "./pages/DeleteAccount";
 import Login from "./pages/Login";
 import Signup from "./pages/Signup";
 import ResetPassword from "./pages/ResetPassword";
@@ -24,12 +25,12 @@ import Dashboard from "./pages/dashboard/Dashboard";
 import StudyPlanSetup from "./pages/dashboard/StudyPlanSetup";
 import Programs from "./pages/dashboard/Programs";
 import Invoices from "./pages/dashboard/Invoices";
-import Profile from "./pages/dashboard/Profile";
 import Quizzes from "./pages/dashboard/Quizzes";
 import SuperAdmin from "./pages/dashboard/SuperAdmin";
 import LiveClasses from "./pages/dashboard/LiveClasses";
 import Materials from "./pages/dashboard/Materials";
 import Chat from "./pages/dashboard/Chat";
+import Profile from "./pages/dashboard/Profile";
 
 export default function App() {
   const [analyticsAllowed, setAnalyticsAllowed] = useState(() =>
@@ -65,6 +66,7 @@ export default function App() {
                 <Route path="/resources" element={<Resources />} />
                 <Route path="/contact" element={<Contact />} />
                 <Route path="/legal" element={<Legal />} />
+                <Route path="/delete-account" element={<DeleteAccount />} />
                 <Route path="/login" element={<Login />} />
                 <Route path="/signup" element={<Signup />} />
                 <Route path="/reset-password" element={<ResetPassword />} />
