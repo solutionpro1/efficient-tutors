@@ -17,7 +17,12 @@ export default async function handler(req, res) {
     process.env.VITE_SUPABASE_PUBLISHABLE_KEY;
   const secretKey =
     process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const paystackSecret = process.env.PAYSTACK_SECRET_KEY;
+  const paystackSecret = (process.env.PAYSTACK_SECRET_KEY || "").trim();
+  const paystackSubaccount = (process.env.PAYSTACK_SUBACCOUNT_CODE || "").trim();
+  const rawBearer = (process.env.PAYSTACK_FEE_BEARER || "subaccount")
+    .trim()
+    .toLowerCase();
+  const paystackBearer = rawBearer === "account" ? "account" : "subaccount";
 
   if (!supabaseUrl || !secretKey) {
     return res
@@ -33,7 +38,9 @@ export default async function handler(req, res) {
 
   try {
     const body =
-      typeof req.body === "string" ? JSON.parse(req.body || "{}") : req.body || {};
+      typeof req.body === "string"
+        ? JSON.parse(req.body || "{}")
+        : req.body || {};
 
     // 1. Verify student JWT
     const userRes = await fetch(`${supabaseUrl}/auth/v1/user`, {
@@ -54,7 +61,9 @@ export default async function handler(req, res) {
 
     // 2. Fetch invoice and verify ownership
     const invRes = await fetch(
-      `${supabaseUrl}/rest/v1/invoices?id=eq.${encodeURIComponent(invoiceId)}&limit=1`,
+      `${supabaseUrl}/rest/v1/invoices?id=eq.${encodeURIComponent(
+        invoiceId
+      )}&limit=1`,
       { headers: adminHeaders(secretKey) }
     );
     const invRows = await invRes.json();
@@ -98,7 +107,7 @@ export default async function handler(req, res) {
         .json({ error: `Could not attach reference: ${txt}` });
     }
 
-    // 4. Test Bypass Mode while waiting for Kazeem's Paystack key
+    // 4. Test Bypass Mode while waiting for live Paystack key
     if (isTestBypass) {
       return res.status(200).json({
         mode: "test_bypass",
@@ -108,12 +117,34 @@ export default async function handler(req, res) {
       });
     }
 
-    // 5. Live Paystack Initialization
+    // 5. Live Paystack Initialization (with optional Subaccount split)
     const origin =
       req.headers.origin ||
       (req.headers.host
         ? `https://${req.headers.host}`
         : "https://www.efficientscholars.com");
+
+    const initPayload = {
+      email: invoice.student_email || user.email,
+      amount: Math.round(Number(invoice.amount_ngn) * 100), // kobo
+      currency: "NGN",
+      reference,
+      callback_url: `${origin}/dashboard/invoices?reference=${encodeURIComponent(
+        reference
+      )}`,
+      metadata: {
+        platform: "efficient_tutors",
+        invoice_id: invoice.id,
+        invoice_number: invoice.invoice_number,
+        student_id: invoice.student_id,
+      },
+      ...(paystackSubaccount
+        ? {
+            subaccount: paystackSubaccount,
+            bearer: paystackBearer,
+          }
+        : {}),
+    };
 
     const psRes = await fetch("https://api.paystack.co/transaction/initialize", {
       method: "POST",
@@ -121,18 +152,7 @@ export default async function handler(req, res) {
         Authorization: `Bearer ${paystackSecret}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        email: invoice.student_email || user.email,
-        amount: Math.round(Number(invoice.amount_ngn) * 100), // kobo
-        currency: "NGN",
-        reference,
-        callback_url: `${origin}/dashboard/invoices?reference=${encodeURIComponent(reference)}`,
-        metadata: {
-          invoice_id: invoice.id,
-          invoice_number: invoice.invoice_number,
-          student_id: invoice.student_id,
-        },
-      }),
+      body: JSON.stringify(initPayload),
     });
 
     const psData = await psRes.json();
